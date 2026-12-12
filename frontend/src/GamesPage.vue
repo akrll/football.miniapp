@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { api } from './api'
 import AdminMatchEditor from './AdminMatchEditor.vue'
 
@@ -18,9 +18,34 @@ async function adminUpdated(event) {
 }
 let detailRequest = 0
 const canCreate = computed(() => props.currentUser.roles.some(role => ['admin', 'organizer'].includes(role.name)))
-const canManage = computed(() => selected.value && (props.currentUser.roles.some(role => role.name === 'admin') || (canCreate.value && selected.value.organizer_id === props.currentUser.id)))
+const canManage = computed(() => selected.value && canCreate.value)
 const events = ref([]), legacy = ref([]), selected = ref(null), creating = ref(false)
 const loading = ref(false), busy = ref(false), error = ref(''), notice = ref(''), confirmFinish = ref(false)
+const deleteTarget = ref(null)
+const deleteDialog = ref(null)
+async function askDelete(id, name, legacyGame = false) {
+  deleteTarget.value = { id, name, legacyGame }; error.value = ''
+  await nextTick()
+  deleteDialog.value?.focus()
+}
+async function deleteGame() {
+  const target = deleteTarget.value
+  if (!target || busy.value) return
+  busy.value = true; error.value = ''; notice.value = ''
+  try {
+    await api(`/api/${target.legacyGame ? 'games' : 'events'}/${target.id}`, { method: 'DELETE' })
+    deleteTarget.value = null
+    if (target.legacyGame) { legacy.value = legacy.value.filter(game => game.id !== target.id) }
+    else {
+      if (props.gameId !== null) { await backToList() }
+      else {
+        await loadList(page.value)
+        if (page.value > lastPage.value) await loadList(lastPage.value)
+      }
+    }
+    notice.value = 'Игра удалена.'
+  } catch (e) { error.value = e.message } finally { busy.value = false }
+}
 const page = ref(1), lastPage = ref(1), firstPairs = ref([])
 const localNow = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 const noteMatchId = ref(null)
@@ -117,6 +142,7 @@ function teamTaken(id, fieldIndex, side) {
   return firstPairs.value.some((pair, i) => (i !== fieldIndex || side !== 'home') && pair.home_team_id === id || (i !== fieldIndex || side !== 'away') && pair.away_team_id === id)
 }
 watch(() => props.gameId, id => {
+  deleteTarget.value = null
   if (id !== null) {
     if (selected.value?.id !== id) { selected.value = null; creating.value = false; openEvent(id) }
   } else backToList()
@@ -132,8 +158,10 @@ onMounted(async () => {
       <button v-if="selected || creating || gameId" :disabled="busy" @click="backToList">К списку игр</button>
       <button v-if="!selected && !creating && canCreate" class="accent" @click="openCreate">Добавить игру</button>
       <button v-if="selected" :disabled="busy || loading" @click="openEvent(selected.id)">Обновить</button>
+      <button v-if="selected && isAdmin" class="danger" :disabled="busy || loading" @click="askDelete(selected.id, selected.name)">Удалить игру</button>
     </div></div>
     <p v-if="error" role="alert" class="error">{{ error }}</p><p v-if="notice" role="status" class="success">{{ notice }}</p><p v-if="loading" role="status">Загрузка…</p>
+    <div v-if="deleteTarget && isAdmin" ref="deleteDialog" tabindex="-1" class="panel" role="alertdialog" aria-labelledby="delete-game-title" aria-describedby="delete-game-description"><h3 id="delete-game-title">Удалить игру «{{ deleteTarget.name }}»?</h3><p id="delete-game-description">Игра исчезнет из списка и станет недоступна по ссылке. Восстановление через интерфейс не предусмотрено.</p><div class="actions"><button class="danger" :disabled="busy || loading" @click="deleteGame">{{ busy ? 'Удаляем…' : 'Подтвердить удаление' }}</button><button :disabled="busy" @click="deleteTarget = null">Отмена</button></div></div>
 
     <form v-if="creating" class="panel" @submit.prevent="createEvent"><fieldset :disabled="busy">
       <div class="form-grid"><label>Название игры<input v-model.trim="form.name" required maxlength="255" placeholder="Введите название игры"></label><label>Дата игры<input v-model="form.starts_at" type="date" required></label>
@@ -182,9 +210,9 @@ onMounted(async () => {
 
     <template v-else-if="!gameId">
       <div v-if="!loading && !events.length" class="panel muted">Игр пока нет. Организатор может создать первую игру.</div>
-      <article v-for="event in events" :key="event.id" class="panel event-card" :class="{ 'event-card--finished': event.status === 'finished' }"><div class="section-heading"><div><h3>{{ event.name }}</h3><p>{{ dateLabel(event.starts_at) }}</p><p class="muted">{{ event.team_count }} команд · {{ event.field_count }} полей · {{ statusName(event.status) }} · Полных кругов: {{ event.completed_rounds }}</p></div><button :disabled="loading" @click="openEvent(event.id)">Открыть</button></div></article>
+      <article v-for="event in events" :key="event.id" class="panel event-card" :class="{ 'event-card--finished': event.status === 'finished' }"><div class="section-heading"><div><h3>{{ event.name }}</h3><p>{{ dateLabel(event.starts_at) }}</p><p class="muted">{{ event.team_count }} команд · {{ event.field_count }} полей · {{ statusName(event.status) }} · Полных кругов: {{ event.completed_rounds }}</p></div><div class="actions"><button :disabled="busy || loading" @click="openEvent(event.id)">Открыть</button><button v-if="isAdmin" class="danger" :disabled="busy || loading" @click="askDelete(event.id, event.name)">Удалить</button></div></div></article>
       <nav v-if="lastPage > 1" class="pagination" aria-label="Страницы игр"><button :disabled="loading || page === 1" @click="loadList(page - 1)">Назад</button><span>{{ page }} / {{ lastPage }}</span><button :disabled="loading || page === lastPage" @click="loadList(page + 1)">Далее</button></nav>
-      <details v-if="legacy.length" class="panel"><summary>Предыдущие одиночные матчи</summary><article v-for="game in legacy" :key="game.id"><h4>{{ game.home_team.name }} — {{ game.away_team.name }}</h4><p>{{ dateLabel(game.starts_at) }} · {{ game.home_score ?? '—' }} : {{ game.away_score ?? '—' }}</p></article></details>
+      <details v-if="legacy.length" class="panel"><summary>Предыдущие одиночные матчи</summary><article v-for="game in legacy" :key="game.id"><h4>{{ game.home_team.name }} — {{ game.away_team.name }}</h4><p>{{ dateLabel(game.starts_at) }} · {{ game.home_score ?? '—' }} : {{ game.away_score ?? '—' }}</p><button v-if="isAdmin" class="danger" :disabled="busy || loading" @click="askDelete(game.id, `${game.home_team.name} — ${game.away_team.name}`, true)">Удалить</button></article></details>
     </template>
   </section>
 </template>

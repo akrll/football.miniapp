@@ -87,11 +87,19 @@ final class Application
         });
         $app->get('/api/teams', static fn (Request $request): Response => self::json(self::paginate($db, $request, 'teams', '1 = 1', 'name ASC, id ASC', 50)));
         $app->post('/api/teams', static fn (Request $request): Response => self::json($football->createTeam(self::body($request), $request->getAttribute('user')), 201));
-        $app->get('/api/games', static fn (Request $request): Response => self::json(self::paginate($db, $request, 'games', '1 = 1', 'starts_at ASC, id ASC', 25, static fn (array $row): array => $football->game((int) $row['id']))));
+        $app->get('/api/games', static fn (Request $request): Response => self::json(self::paginate($db, $request, 'games', 'deleted_at IS NULL', 'starts_at ASC, id ASC', 25, static fn (array $row): array => $football->game((int) $row['id']))));
         $app->post('/api/games', static fn (Request $request): Response => self::json($football->createGame(self::body($request), $request->getAttribute('user')), 201));
         $app->get('/api/games/{id:[0-9]+}', static fn (Request $request, Response $response, array $args): Response => self::json($football->game((int) $args['id'])));
         $app->map(['PATCH', 'PUT'], '/api/games/{id:[0-9]+}', static fn (Request $request, Response $response, array $args): Response => self::json($football->updateGame((int) $args['id'], self::body($request), $request->getAttribute('user'))));
 
+        $app->delete('/api/games/{id:[0-9]+}', static function (Request $request, Response $response, array $args) use ($football): Response {
+            $football->deleteGame((int) $args['id'], $request->getAttribute('user'));
+            return self::json(null, 204);
+        });
+        $app->delete('/api/events/{id:[0-9]+}', static function (Request $request, Response $response, array $args) use ($events): Response {
+            $events->delete((int) $args['id'], $request->getAttribute('user'));
+            return self::json(null, 204);
+        });
         $app->get('/api/events', static fn (Request $request): Response => self::json($events->listing(self::pageParameter($request, 'page'))));
         $app->post('/api/events', static fn (Request $request): Response => self::json($events->create(self::body($request), $request->getAttribute('user')), 201));
         $app->get('/api/events/{id:[0-9]+}', static fn (Request $request, Response $response, array $args): Response => self::json($events->detail((int) $args['id'], self::pageParameter($request, 'history_page'))));

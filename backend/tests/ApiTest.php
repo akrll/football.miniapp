@@ -57,6 +57,12 @@ final class ApiTest extends TestCase
         $migration = new \InitializeFootball('test', 20261212090000, null, $output);
         $migration->setAdapter(new SQLiteAdapter(['adapter' => 'sqlite', 'connection' => $pdo, 'name' => ':memory:'], null, $output));
         $migration->up();
+        // This suite exercises legacy games without the newer event tables.
+        foreach (['deleted_at' => 'DATETIME NULL', 'deleted_by_id' => 'BIGINT NULL'] as $column => $definition) {
+            if (!$migration->getAdapter()->hasColumn('games', $column)) {
+                $pdo->exec("ALTER TABLE games ADD COLUMN {$column} {$definition}");
+            }
+        }
     }
 
     private function account(string $role = 'player'): array
@@ -232,12 +238,24 @@ final class ApiTest extends TestCase
         self::assertSame(422, $this->request('PATCH', '/api/games/'.$id, ['home_score' => 2])[0]);
         self::assertSame(200, $this->request('PATCH', '/api/games/'.$id, ['home_score' => 2, 'away_score' => 1, 'status' => 'finished'])[0]);
         $this->actAs($this->account('organizer'));
-        self::assertSame(403, $this->request('PATCH', '/api/games/'.$id, ['venue' => 'Чужой матч'])[0]);
+        [$status, $updated] = $this->request('PATCH', '/api/games/'.$id, ['venue' => 'Чужой матч']);
+        self::assertSame(200, $status);
+        self::assertSame('Чужой матч', $updated['venue']);
         $this->actAs($this->account());
         self::assertSame(403, $this->request('POST', '/api/teams', ['name' => 'Нет прав'])[0]);
         self::assertSame(403, $this->request('POST', '/api/games', $payload)[0]);
         self::assertSame(1, $this->request('GET', '/api/games')[1]['total']);
         self::assertSame(404, $this->request('GET', '/api/games/999')[0]);
+        self::assertSame(403, $this->request('DELETE', '/api/games/'.$id)[0]);
+        $this->actAs($organizer);
+        self::assertSame(403, $this->request('DELETE', '/api/games/'.$id)[0]);
+        $this->actAs($this->account('admin'));
+        self::assertSame(419, $this->request('DELETE', '/api/games/'.$id, null, false)[0]);
+        self::assertSame(204, $this->request('DELETE', '/api/games/'.$id)[0]);
+        self::assertSame(0, $this->request('GET', '/api/games')[1]['total']);
+        self::assertSame(404, $this->request('GET', '/api/games/'.$id)[0]);
+        self::assertSame(404, $this->request('PATCH', '/api/games/'.$id, ['venue' => 'Недоступно'])[0]);
+        self::assertSame(404, $this->request('DELETE', '/api/games/'.$id)[0]);
     }
 
     public function test_legacy_migration_preserves_passwords_and_selects_highest_role(): void

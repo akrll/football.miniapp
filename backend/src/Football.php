@@ -8,7 +8,7 @@ final class Football
 
     public function game(int $id): array
     {
-        $game = $this->db->one('SELECT * FROM games WHERE id = ?', [$id]);
+        $game = $this->db->one('SELECT * FROM games WHERE id = ? AND deleted_at IS NULL', [$id]);
         if ($game === null) {
             throw new ApiException(404, 'Матч не найден.');
         }
@@ -57,12 +57,18 @@ final class Football
         return $this->game((int) $this->db->connection()->lastInsertId());
     }
 
+    public function deleteGame(int $id, array $actor): void
+    {
+        Users::admin($actor);
+        if ($this->db->run('UPDATE games SET deleted_at = ?, deleted_by_id = ? WHERE id = ? AND deleted_at IS NULL', [gmdate('Y-m-d H:i:s'), $actor['id'], $id])->rowCount() === 0) {
+            throw new ApiException(404, 'Матч не найден.');
+        }
+    }
+
     public function updateGame(int $id, array $data, array $actor): array
     {
         $game = $this->game($id);
-        if ($actor['role'] !== 'admin' && !($actor['role'] === 'organizer' && $game['organizer_id'] === (int) $actor['id'])) {
-            throw new ApiException(403, 'Можно изменять только свои матчи.');
-        }
+        self::organizer($actor);
         $updates = [];
         if (array_key_exists('starts_at', $data)) {
             $updates['starts_at'] = Validation::date($data);

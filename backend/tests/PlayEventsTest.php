@@ -21,6 +21,7 @@ require_once dirname(__DIR__).'/migrations/20261215090000_add_match_notes.php';
 require_once dirname(__DIR__).'/migrations/20261216090000_use_note_time_only.php';
 require_once dirname(__DIR__).'/migrations/20261217090000_add_note_goal_side.php';
 require_once dirname(__DIR__).'/migrations/20261218090000_add_result_reviews.php';
+require_once dirname(__DIR__).'/migrations/20261219090000_add_game_deletion.php';
 
 final class EventSession implements SessionStore
 {
@@ -60,6 +61,9 @@ final class PlayEventsTest extends TestCase
         $reviewMigration = new \AddResultReviews('test', 20261218090000, null, $output);
         $reviewMigration->setAdapter($adapter);
         $reviewMigration->up();
+        $deletion = new \AddGameDeletion('test', 20261219090000, null, $output);
+        $deletion->setAdapter($adapter);
+        $deletion->up();
         $this->session = new EventSession();
         $this->app = Application::create($this->db, $this->session, new LoginLimiter(sys_get_temp_dir().'/unused-event-limiter'));
         $this->organizer = $this->account('organizer');
@@ -268,24 +272,27 @@ final class PlayEventsTest extends TestCase
         $this->req('POST', '/api/events/'.$event['id'].'/start', ['first_pairs' => []], 409);
     }
 
-    public function test_ownership_admin_access_and_player_read_only_access(): void
+    public function test_any_organizer_manages_events_and_players_have_read_only_access(): void
     {
         $event = $this->create();
         $other = $this->account('organizer');
         $this->actAs($other);
-        $this->req('POST', '/api/events/'.$event['id'].'/start', ['first_pairs' => []], 403);
+        $event = $this->start($event);
+        self::assertSame($this->organizer['id'], $event['organizer_id']);
+        $match = $this->active($event)[0];
         $player = $this->account('player');
         $this->actAs($player);
         $this->req('GET', '/api/events/'.$event['id']);
         $this->req('POST', '/api/events', $this->payload(), 403);
         $this->req('POST', '/api/events/'.$event['id'].'/finish', [], 403);
-        $this->actAs($this->account('admin'));
-        $event = $this->start($event);
-        $match = $this->active($event)[0];
+        $this->req('POST', '/api/events/'.$event['id'].'/matches/'.$match['id'].'/result', ['result' => 'home'], 403);
         $this->actAs($other);
-        $this->req('POST', '/api/events/'.$event['id'].'/matches/'.$match['id'].'/result', ['home_score' => 1, 'away_score' => 0], 403);
-        $this->actAs($this->organizer);
-        $this->score($event);
+        $event = $this->score($event);
+        self::assertSame($other['name'], $event['history']['data'][0]['saved_by_name']);
+        $event = $this->req('POST', '/api/events/'.$event['id'].'/finish', []);
+        self::assertSame('finished', $event['status']);
+        $this->actAs($this->account('admin'));
+        $this->start($this->create());
     }
 
     public function test_two_teams_repeat_and_draws_count_as_draws(): void
@@ -328,15 +335,16 @@ final class PlayEventsTest extends TestCase
         $this->req('POST', $url, ['type' => 'goal', 'occurred_time' => '18:12', 'goal_side' => 'invalid'], 422);
         self::assertSame([0, 0, 0], array_column($event['standings'], 'points'));
         $this->actAs($this->account('organizer'));
-        $this->req('POST', $url, ['type' => 'goal'], 403);
+        $event = $this->req('POST', $url, ['type' => 'goal', 'occurred_time' => '18:13', 'goal_side' => 'far']);
+        self::assertCount(4, $event['matches'][0]['notes']);
         $this->actAs($this->account('player'));
         $this->req('POST', $url, ['type' => 'goal'], 403);
         $this->actAs($this->organizer);
         $event = $this->req('POST', $url, ['type' => 'foul', 'occurred_time' => '00:01', 'goal_side' => 'far']);
-        self::assertSame('far', $event['matches'][0]['notes'][3]['goal_side']);
-        self::assertCount(4, $event['matches'][0]['notes']);
+        self::assertSame('far', $event['matches'][0]['notes'][4]['goal_side']);
+        self::assertCount(5, $event['matches'][0]['notes']);
         $event = $this->score($event);
-        self::assertCount(4, $event['history']['data'][0]['notes']);
+        self::assertCount(5, $event['history']['data'][0]['notes']);
         $this->req('POST', $url, ['type' => 'goal'], 409);
     }
 
@@ -378,6 +386,8 @@ final class PlayEventsTest extends TestCase
         }
         $sides = new \AddNoteGoalSide('test', 20261217090000, null, $output);
         $sides->setAdapter($adapter); $sides->change();
+        $deletion = new \AddGameDeletion('test', 20261219090000, null, $output);
+        $deletion->setAdapter($adapter); $deletion->up();
         $actor = (new Users($db))->create(['name' => 'Существующий организатор', 'email' => 'existing@example.com', 'password' => 'test-password-123', 'role' => 'organizer']);
         $events = new \App\PlayEvents($db);
         $event = $events->create($this->payload(2), $actor);
@@ -389,6 +399,43 @@ final class PlayEventsTest extends TestCase
         self::assertSame('18:30', $events->detail($event['id'])['matches'][0]['notes'][0]['occurred_time']);
         self::assertNull($db->one('SELECT saved_by_name FROM play_matches WHERE id = ?', [$matchId])['saved_by_name']);
         self::assertSame([], $db->all('PRAGMA foreign_key_check'));
+    }
+
+    public function test_only_admin_can_delete_events_and_their_history_is_preserved(): void
+    {
+        $event = $this->start($this->create());
+        $matchId = $this->active($event)[0]['id'];
+        $url = '/api/events/'.$event['id'];
+        $this->req('POST', $url.'/matches/'.$matchId.'/notes', ['type' => 'goal', 'occurred_time' => '12:30', 'goal_side' => 'near']);
+        $event = $this->score($event);
+        $this->req('POST', $url.'/matches/'.$matchId.'/disputes', ['reason' => 'Проверить'], 201);
+        $this->req('DELETE', $url, null, 403);
+        $this->actAs($this->account('player'));
+        $this->req('DELETE', $url, null, 403);
+        $admin = $this->account('admin');
+        $this->actAs($admin);
+        $this->req('PATCH', $url.'/matches/'.$matchId.'/result', ['result' => 'draw']);
+        $this->req('DELETE', $url, null, 204);
+        self::assertSame(0, $this->req('GET', '/api/events')['total']);
+        $this->req('GET', $url, null, 404);
+        $this->req('DELETE', $url, null, 404);
+        $this->req('POST', $url.'/finish', [], 404);
+        $this->req('POST', $url.'/start', ['first_pairs' => []], 404);
+        $this->req('POST', $url.'/matches/'.$matchId.'/notes', ['type' => 'goal'], 404);
+        $this->req('POST', $url.'/matches/'.$matchId.'/disputes', ['reason' => 'Повтор'], 404);
+        $this->req('PATCH', $url.'/matches/'.$matchId.'/result', ['result' => 'away'], 404);
+        $row = $this->db->one('SELECT deleted_at, deleted_by_id FROM play_events WHERE id = ?', [$event['id']]);
+        self::assertNotNull($row['deleted_at']);
+        self::assertSame($admin['id'], (int) $row['deleted_by_id']);
+        foreach (['play_match_notes', 'match_disputes', 'match_audit'] as $table) {
+            self::assertSame(1, (int) $this->db->one("SELECT COUNT(*) AS n FROM {$table} WHERE match_id = ?", [$matchId])['n']);
+        }
+        self::assertSame([], $this->db->all('PRAGMA foreign_key_check'));
+        foreach (['planned', 'finished'] as $status) {
+            $other = $this->create();
+            if ($status === 'finished') { $other = $this->start($other); $this->req('POST', '/api/events/'.$other['id'].'/finish', []); }
+            $this->req('DELETE', '/api/events/'.$other['id'], null, 204);
+        }
     }
 
     public function test_disputes_are_private_to_admin_and_cannot_be_duplicated(): void

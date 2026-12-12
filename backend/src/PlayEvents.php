@@ -9,10 +9,18 @@ final class PlayEvents
     public function listing(int $page): array
     {
         $page = max(1, min(1000000, $page));
-        $total = (int) $this->db->one('SELECT COUNT(*) AS n FROM play_events')['n'];
+        $total = (int) $this->db->one('SELECT COUNT(*) AS n FROM play_events WHERE deleted_at IS NULL')['n'];
         $offset = ($page - 1) * 20;
-        $rows = $this->db->all("SELECT * FROM play_events ORDER BY id DESC LIMIT 20 OFFSET {$offset}");
+        $rows = $this->db->all("SELECT * FROM play_events WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 20 OFFSET {$offset}");
         return ['data' => array_map($this->formatEvent(...), $rows), 'current_page' => $page, 'last_page' => max(1, (int) ceil($total / 20)), 'total' => $total];
+    }
+
+    public function delete(int $id, array $actor): void
+    {
+        Users::admin($actor);
+        $this->mutate($id, $actor, function () use ($id, $actor): void {
+            $this->db->run('UPDATE play_events SET deleted_at = ?, deleted_by_id = ? WHERE id = ?', [gmdate('Y-m-d H:i:s'), $actor['id'], $id]);
+        });
     }
 
     public function create(array $data, array $actor): array
@@ -219,7 +227,8 @@ final class PlayEvents
     {
         $reason = Validation::text($data, 'reason', true, 2000);
         $this->db->transaction(function () use ($id, $matchId, $reason, $actor): void {
-            $this->db->run('UPDATE play_events SET version = version + 1 WHERE id = ?', [$id]);
+            $this->db->run('UPDATE play_events SET version = version + 1 WHERE id = ? AND deleted_at IS NULL', [$id]);
+            $this->row($id);
             $match = $this->db->one('SELECT status FROM play_matches WHERE id = ? AND event_id = ?', [$matchId, $id]);
             if (!$match) { throw new ApiException(404, 'Матч не найден.'); }
             if ($match['status'] !== 'finished') { throw new ApiException(409, 'Оспорить можно только завершенный матч.'); }
@@ -234,7 +243,7 @@ final class PlayEvents
         $page = max(1, min(1000000, $page));
         $offset = ($page - 1) * 20;
         $total = (int) $this->db->one('SELECT COUNT(*) AS n FROM match_disputes')['n'];
-        $rows = $this->db->all("SELECT d.*, m.event_id, m.round_no, m.result, m.saved_by_name, e.name AS event_name, h.name AS home_name, a.name AS away_name FROM match_disputes d JOIN play_matches m ON m.id = d.match_id JOIN play_events e ON e.id = m.event_id JOIN play_teams h ON h.id = m.home_team_id JOIN play_teams a ON a.id = m.away_team_id ORDER BY CASE WHEN d.status = 'open' THEN 0 ELSE 1 END, d.id DESC LIMIT 20 OFFSET {$offset}");
+        $rows = $this->db->all("SELECT d.*, m.event_id, m.round_no, m.result, m.saved_by_name, e.name AS event_name, e.deleted_at AS event_deleted_at, h.name AS home_name, a.name AS away_name FROM match_disputes d JOIN play_matches m ON m.id = d.match_id JOIN play_events e ON e.id = m.event_id JOIN play_teams h ON h.id = m.home_team_id JOIN play_teams a ON a.id = m.away_team_id ORDER BY CASE WHEN d.status = 'open' THEN 0 ELSE 1 END, d.id DESC LIMIT 20 OFFSET {$offset}");
         return ['data' => $rows, 'current_page' => $page, 'last_page' => max(1, (int) ceil($total / 20)), 'total' => $total];
     }
 
@@ -344,22 +353,19 @@ final class PlayEvents
     private function mutate(int $id, array $actor, callable $callback): void
     {
         Football::organizer($actor);
-        $this->db->transaction(function () use ($id, $actor, $callback): void {
+        $this->db->transaction(function () use ($id, $callback): void {
             // Write before reading serializes changes on this event in both MySQL and SQLite.
-            if ($this->db->run('UPDATE play_events SET version = version + 1 WHERE id = ?', [$id])->rowCount() === 0) {
+            if ($this->db->run('UPDATE play_events SET version = version + 1 WHERE id = ? AND deleted_at IS NULL', [$id])->rowCount() === 0) {
                 throw new ApiException(404, 'Игра не найдена.');
             }
             $event = $this->row($id);
-            if ($actor['role'] !== 'admin' && (int) $event['organizer_id'] !== (int) $actor['id']) {
-                throw new ApiException(403, 'Управлять можно только своими играми.');
-            }
             $callback($event);
         });
     }
 
     private function row(int $id): array
     {
-        return $this->db->one('SELECT * FROM play_events WHERE id = ?', [$id]) ?? throw new ApiException(404, 'Игра не найдена.');
+        return $this->db->one('SELECT * FROM play_events WHERE id = ? AND deleted_at IS NULL', [$id]) ?? throw new ApiException(404, 'Игра не найдена.');
     }
 
     private function formatEvent(array $event): array
