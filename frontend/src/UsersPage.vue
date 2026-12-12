@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from './api'
 
 const props = defineProps({ currentUser: { type: Object, required: true } })
-const emit = defineEmits(['updated'])
 const isAdmin = computed(() => props.currentUser.roles.some(role => role.name === 'admin'))
 const canEdit = account => isAdmin.value || account.roles.some(role => role.name === 'player')
 const roles = [
@@ -37,8 +36,7 @@ async function save() {
   try {
     const body = { name: form.name, email: form.email, role: form.role }
     if (form.password) body.password = form.password
-    const account = await api(editingId.value ? `/api/users/${editingId.value}` : '/api/users', { method: editingId.value ? 'PATCH' : 'POST', body })
-    if (account.id === props.currentUser.id) emit('updated', account)
+    await api(editingId.value ? `/api/users/${editingId.value}` : '/api/users', { method: editingId.value ? 'PATCH' : 'POST', body })
     notice.value = editingId.value ? 'Данные пользователя сохранены.' : 'Пользователь создан. Для входа используйте указанные email и пароль.'
     closeForm(); await load(editingId.value ? page.value : 1)
   } catch (e) { error.value = e.message } finally { saving.value = false }
@@ -77,9 +75,9 @@ onMounted(() => load())
       <div class="actions"><button class="danger" :disabled="deleting" @click="removeUser">{{ deleting ? 'Удаляем…' : 'Удалить пользователя' }}</button><button :disabled="deleting" @click="deleteTarget = null">Отмена</button></div>
     </div>
     <p v-if="loading" role="status">Загрузка пользователей…</p>
-    <div v-else-if="!users.length" class="panel muted">Пользователей пока нет.</div>
+    <div v-else-if="!users.length" class="panel muted">Других пользователей пока нет.</div>
     <div v-else class="panel table-container"><table><thead><tr><th scope="col">Имя</th><th scope="col">Email для входа</th><th scope="col">Права</th><th scope="col">Действия</th></tr></thead>
-      <tbody><tr v-for="account in users" :key="account.id"><td>{{ account.name }} <small v-if="account.id === currentUser.id" class="muted">(вы)</small></td><td>{{ account.email }}</td><td>{{ roleName(account) }}</td>
+      <tbody><tr v-for="account in users" :key="account.id"><td>{{ account.name }}</td><td>{{ account.email }}</td><td>{{ roleName(account) }}</td>
         <td><div class="actions"><button :disabled="!canEdit(account) || saving || deleting" :aria-label="`Редактировать ${account.name}`" @click="openForm(account)">Изменить</button><button class="danger" :disabled="!canEdit(account) || account.id === currentUser.id || saving || deleting" :title="account.id === currentUser.id ? 'Нельзя удалить собственный аккаунт' : ''" :aria-label="`Удалить ${account.name}`" @click="closeForm(); error = ''; notice = ''; deleteTarget = account">Удалить</button></div></td>
       </tr></tbody></table></div>
     <nav v-if="lastPage > 1" class="pagination" aria-label="Страницы пользователей"><button :disabled="page === 1 || loading || saving || deleting" @click="load(page - 1)">Назад</button><span>Страница {{ page }} из {{ lastPage }}</span><button :disabled="page === lastPage || loading || saving || deleting" @click="load(page + 1)">Далее</button></nav>

@@ -2,16 +2,14 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { api } from './api'
 import AdminMatchEditor from './AdminMatchEditor.vue'
+import MatchDisputeDialog from './MatchDisputeDialog.vue'
+import { downloadGameSummary } from './exportGameSummary'
 
 const props = defineProps({ currentUser: { type: Object, required: true }, gameId: { type: Number, default: null } })
 const emit = defineEmits(['navigate'])
 const isAdmin = computed(() => props.currentUser.roles.some(role => role.name === 'admin'))
-const editMatch = ref(null), disputeMatch = ref(null), disputeReason = ref('')
-async function sendDispute() {
-  busy.value = true; error.value = ''; notice.value = ''
-  try { await api(`/api/events/${selected.value.id}/matches/${disputeMatch.value.id}/disputes`, { method: 'POST', body: { reason: disputeReason.value } }); disputeMatch.value = null; disputeReason.value = ''; notice.value = 'Оспаривание отправлено администратору.' }
-  catch (e) { error.value = e.message } finally { busy.value = false }
-}
+const editMatch = ref(null), disputeMatch = ref(null)
+function disputeSent() { disputeMatch.value = null; notice.value = 'Оспаривание отправлено администратору.' }
 async function adminUpdated(event) {
   const historyPage = selected.value.history.current_page
   editMatch.value = null; applyEvent(event); await openEvent(event.id, historyPage); notice.value = 'Исправления сохранены, таблица обновлена.'
@@ -21,6 +19,16 @@ const canCreate = computed(() => props.currentUser.roles.some(role => ['admin', 
 const canManage = computed(() => selected.value && canCreate.value)
 const events = ref([]), legacy = ref([]), selected = ref(null), creating = ref(false)
 const loading = ref(false), busy = ref(false), error = ref(''), notice = ref(''), confirmFinish = ref(false)
+const exporting = ref(false)
+async function exportSummary() {
+  if (exporting.value || !selected.value || selected.value.status !== 'finished') return
+  exporting.value = true; busy.value = true; error.value = ''; notice.value = ''
+  try {
+    const report = await api(`/api/events/${selected.value.id}/summary`)
+    await downloadGameSummary(report)
+    notice.value = 'Итоги сформированы. PNG передан браузеру для скачивания.'
+  } catch (e) { error.value = e.message } finally { exporting.value = false; busy.value = false }
+}
 const deleteTarget = ref(null)
 const deleteDialog = ref(null)
 async function askDelete(id, name, legacyGame = false) {
@@ -51,7 +59,7 @@ const localNow = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60
 const noteMatchId = ref(null)
 const currentTime = () => new Date().toTimeString().slice(0, 5)
 const noteForm = reactive({ occurred_time: currentTime(), type: 'foul', goal_side: '' })
-const noteTypeName = type => ({ foul: 'Фол', goal: 'Гол', var: 'VAR' }[type] || type)
+const noteTypeName = type => ({ foul: 'Фол', goal: 'Гол', var: 'VAR', save: 'Сейв' }[type] || type)
 const lastMatchInRound = computed(() => selected.value?.matches.filter(match => ['queued', 'playing'].includes(match.status)).length === 1)
 function openNote(match) { noteMatchId.value = match.id; noteForm.occurred_time = currentTime(); noteForm.type = 'foul'; noteForm.goal_side = '' }
 async function saveNote() {
@@ -61,7 +69,7 @@ async function saveNote() {
     noteMatchId.value = null; notice.value = 'Пометка добавлена.'
   } catch (e) { error.value = e.message } finally { busy.value = false }
 }
-const form = reactive({ name: '', starts_at: localNow(), team_count: 3, field_count: 1, teams: [] })
+const form = reactive({ starts_at: localNow(), team_count: 3, field_count: 1, teams: [] })
 const maxFields = computed(() => Math.max(1, Math.floor(Number(form.team_count) / 2)))
 const statusName = value => ({ planned: 'Запланирована', active: 'Идет игра', finished: 'Завершена', playing: 'На поле', queued: 'Ожидает', cancelled: 'Отменен' }[value] || value)
 const dateLabel = value => new Date(value).toLocaleDateString('ru-RU', { timeZone: 'UTC' })
@@ -90,7 +98,7 @@ function applyEvent(event) {
   selected.value = event
   if (!event.matches.some(match => match.id === noteMatchId.value && match.status === 'playing')) noteMatchId.value = null
   if (changed) {
-    editMatch.value = null; disputeMatch.value = null; disputeReason.value = ''
+    editMatch.value = null; disputeMatch.value = null
     firstPairs.value = Array.from({ length: event.field_count }, (_, i) => ({ home_team_id: event.teams[i * 2].id, away_team_id: event.teams[i * 2 + 1].id }))
   }
 }
@@ -116,7 +124,7 @@ async function createEvent() {
 
   busy.value = true
   try {
-    const event = await api('/api/events', { method: 'POST', body: { name: form.name, starts_at: form.starts_at, team_count: form.team_count, field_count: form.field_count, teams: form.teams.map(team => ({ name: team.name })) } })
+    const event = await api('/api/events', { method: 'POST', body: { starts_at: form.starts_at, team_count: form.team_count, field_count: form.field_count, teams: form.teams.map(team => ({ name: team.name })) } })
     applyEvent(event); creating.value = false; emit('navigate', `/games/${event.id}/`); notice.value = 'Игра создана. Выберите первые пары и запустите игру.'
   } catch (e) { error.value = e.message } finally { busy.value = false }
 }
@@ -138,6 +146,15 @@ async function finishEvent() {
   try { applyEvent(await api(`/api/events/${selected.value.id}/finish`, { method: 'POST', body: {} })); confirmFinish.value = false; notice.value = 'Игра завершена. В итогах учтены только полные круги.' }
   catch (e) { error.value = e.message } finally { busy.value = false }
 }
+async function resumeEvent() {
+  if (busy.value) return
+  busy.value = true; error.value = ''; notice.value = ''
+  try {
+    applyEvent(await api(`/api/events/${selected.value.id}/resume`, { method: 'POST', body: {} }))
+    confirmFinish.value = false
+    notice.value = selected.value.status === 'planned' ? 'Мероприятие возвращено к подготовке. Выберите первые пары и запустите игру.' : 'Мероприятие снова действует. Незаконченный круг продолжен, результаты и пометки сохранены.'
+  } catch (e) { error.value = e.message } finally { busy.value = false }
+}
 function teamTaken(id, fieldIndex, side) {
   return firstPairs.value.some((pair, i) => (i !== fieldIndex || side !== 'home') && pair.home_team_id === id || (i !== fieldIndex || side !== 'away') && pair.away_team_id === id)
 }
@@ -158,13 +175,15 @@ onMounted(async () => {
       <button v-if="selected || creating || gameId" :disabled="busy" @click="backToList">К списку игр</button>
       <button v-if="!selected && !creating && canCreate" class="accent" @click="openCreate">Добавить игру</button>
       <button v-if="selected" :disabled="busy || loading" @click="openEvent(selected.id)">Обновить</button>
+      <button v-if="selected?.status === 'finished'" class="accent" :disabled="busy || loading" @click="exportSummary">{{ exporting ? 'Формируем…' : 'Сформировать итоги' }}</button>
+      <button v-if="isAdmin && selected?.status === 'finished'" :disabled="busy || loading" @click="resumeEvent">Вернуть в действующее</button>
       <button v-if="selected && isAdmin" class="danger" :disabled="busy || loading" @click="askDelete(selected.id, selected.name)">Удалить игру</button>
     </div></div>
     <p v-if="error" role="alert" class="error">{{ error }}</p><p v-if="notice" role="status" class="success">{{ notice }}</p><p v-if="loading" role="status">Загрузка…</p>
     <div v-if="deleteTarget && isAdmin" ref="deleteDialog" tabindex="-1" class="panel" role="alertdialog" aria-labelledby="delete-game-title" aria-describedby="delete-game-description"><h3 id="delete-game-title">Удалить игру «{{ deleteTarget.name }}»?</h3><p id="delete-game-description">Игра исчезнет из списка и станет недоступна по ссылке. Восстановление через интерфейс не предусмотрено.</p><div class="actions"><button class="danger" :disabled="busy || loading" @click="deleteGame">{{ busy ? 'Удаляем…' : 'Подтвердить удаление' }}</button><button :disabled="busy" @click="deleteTarget = null">Отмена</button></div></div>
 
     <form v-if="creating" class="panel" @submit.prevent="createEvent"><fieldset :disabled="busy">
-      <div class="form-grid"><label>Название игры<input v-model.trim="form.name" required maxlength="255" placeholder="Введите название игры"></label><label>Дата игры<input v-model="form.starts_at" type="date" required></label>
+      <div class="form-grid"><label>Дата игры<input v-model="form.starts_at" type="date" required></label>
         <div class="form-grid counts"><label>Команд<input v-model.number="form.team_count" type="number" min="2" max="32" required></label><label>Полей<input v-model.number="form.field_count" type="number" min="1" :max="maxFields" required></label></div>
       </div>
       <p class="muted">От 2 до 32 команд. На каждом поле играют две команды. В команде максимум 8 игроков. Заполнение составов пока недоступно.</p>
@@ -187,7 +206,7 @@ onMounted(async () => {
         <div class="field-grid"><article v-for="field in fields" :key="field.number" class="panel field-card"><p class="eyebrow">ПОЛЕ {{ field.number }} · КРУГ {{ selected.current_round }}</p><template v-if="field.match"><p v-if="lastMatchInRound" class="success">Последняя игра в этом круге</p><h3>{{ field.match.home_team.name }} — {{ field.match.away_team.name }}</h3>
           <div v-if="canManage" class="result-buttons"><button class="accent" :disabled="busy || loading" @click="saveResult(field.match, 'home')">Победа: {{ field.match.home_team.name }}</button><button :disabled="busy || loading" @click="saveResult(field.match, 'draw')">Ничья</button><button class="accent" :disabled="busy || loading" @click="saveResult(field.match, 'away')">Победа: {{ field.match.away_team.name }}</button><p class="muted">Выбор завершает матч и запускает следующую пару.</p></div><p v-else class="muted">Матч идет. Организатор внесет результат после окончания.</p>
           <button v-if="canManage && noteMatchId !== field.match.id" :disabled="busy || loading" @click="openNote(field.match)">Добавить пометку</button>
-          <form v-if="canManage && noteMatchId === field.match.id" class="note-form" @submit.prevent="saveNote"><fieldset :disabled="busy || loading"><label>Время события<input v-model="noteForm.occurred_time" type="time" step="60" required></label><label>Тип события<select v-model="noteForm.type" required><option value="foul">Фол</option><option value="goal">Гол</option><option value="var">VAR</option></select></label><label>Ворота<select v-model="noteForm.goal_side" required><option disabled value="">Выберите ворота</option><option value="near">Ближние</option><option value="far">Дальние</option></select></label><div class="actions"><button class="accent" type="submit">Сохранить пометку</button><button type="button" @click="noteMatchId = null">Отмена</button></div></fieldset></form>
+          <form v-if="canManage && noteMatchId === field.match.id" class="note-form" @submit.prevent="saveNote"><fieldset :disabled="busy || loading"><label>Время события<input v-model="noteForm.occurred_time" type="time" step="60" required></label><label>Тип события<select v-model="noteForm.type" required><option value="foul">Фол</option><option value="goal">Гол</option><option value="var">VAR</option><option value="save">Сейв</option></select></label><label>Ворота<select v-model="noteForm.goal_side" required><option disabled value="">Выберите ворота</option><option value="near">Ближние</option><option value="far">Дальние</option></select></label><div class="actions"><button class="accent" type="submit">Сохранить пометку</button><button type="button" @click="noteMatchId = null">Отмена</button></div></fieldset></form>
           <ul v-if="field.match.notes.length" class="match-notes"><li v-for="note in field.match.notes" :key="note.id">{{ note.occurred_time }} · {{ noteTypeName(note.type) }}<span v-if="note.goal_side"> · {{ note.goal_side === 'near' ? 'Ближние ворота' : 'Дальние ворота' }}</span></li></ul>
           <button v-if="isAdmin" :disabled="busy || loading" @click="editMatch = field.match; noteMatchId = null; disputeMatch = null">Управление пометками</button>
         </template><p v-else class="muted">Поле ожидает свободные команды. Следующая пара появится автоматически.</p></article></div>
@@ -199,10 +218,10 @@ onMounted(async () => {
 
       <details class="panel"><summary>Команды и составы</summary><div class="team-grid"><div v-for="team in selected.teams" :key="team.id"><h4>{{ team.name }}</h4><ol v-if="team.players.length"><li v-for="(player, i) in team.players" :key="i">{{ player }}</li></ol><p v-else class="muted">Состав не заполнен.</p></div></div></details>
 
-      <details class="panel" :key="`history-${selected.id}`"><summary>История результатов ({{ selected.history.total }})</summary><p v-if="!selected.history.total" class="muted">Завершенных матчей пока нет.</p><div v-else class="panel table-container"><table><thead><tr><th>Круг</th><th>Матч</th><th>Результат</th><th>Сохранил</th><th>Учет</th><th>Действия</th></tr></thead><tbody><tr v-for="match in selected.history.data" :key="match.id"><td>{{ match.round_no }}</td><td>{{ match.home_team.name }} — {{ match.away_team.name }}</td><td>{{ resultLabel(match) }}<details v-if="match.notes.length"><summary>Пометки ({{ match.notes.length }})</summary><ul><li v-for="note in match.notes" :key="note.id">{{ note.occurred_time }} · {{ noteTypeName(note.type) }}<span v-if="note.goal_side"> · {{ note.goal_side === 'near' ? 'Ближние ворота' : 'Дальние ворота' }}</span></li></ul></details></td><td>{{ match.saved_by_name || 'Не указан (старая запись)' }}<p v-if="match.edited_by_name" class="muted">Исправил: {{ match.edited_by_name }}</p></td><td :class="match.is_counted ? 'success' : 'muted'">{{ match.is_counted ? 'Учтен' : selected.status === 'finished' ? 'Не учтен: круг не завершен' : 'Предварительно: круг не завершен' }}</td><td><div class="actions"><button :disabled="busy || loading" @click="disputeMatch = match; disputeReason = ''; editMatch = null">Оспорить</button><button v-if="isAdmin" :disabled="busy || loading" @click="editMatch = match; disputeMatch = null">Редактировать</button></div></td></tr></tbody></table></div>
+      <details class="panel" :key="`history-${selected.id}`"><summary>История результатов ({{ selected.history.total }})</summary><p v-if="!selected.history.total" class="muted">Завершенных матчей пока нет.</p><div v-else class="panel table-container"><table><thead><tr><th>Круг</th><th>Матч</th><th>Результат</th><th>Сохранил</th><th>Учет</th><th>Действия</th></tr></thead><tbody><tr v-for="match in selected.history.data" :key="match.id"><td>{{ match.round_no }}</td><td>{{ match.home_team.name }} — {{ match.away_team.name }}</td><td>{{ resultLabel(match) }}<details v-if="match.notes.length"><summary>Пометки ({{ match.notes.length }})</summary><ul><li v-for="note in match.notes" :key="note.id">{{ note.occurred_time }} · {{ noteTypeName(note.type) }}<span v-if="note.goal_side"> · {{ note.goal_side === 'near' ? 'Ближние ворота' : 'Дальние ворота' }}</span></li></ul></details></td><td>{{ match.saved_by_name || 'Не указан (старая запись)' }}<p v-if="match.edited_by_name" class="muted">Исправил: {{ match.edited_by_name }}</p></td><td :class="match.is_counted ? 'success' : 'muted'">{{ match.is_counted ? 'Учтен' : selected.status === 'finished' ? 'Не учтен: круг не завершен' : 'Предварительно: круг не завершен' }}</td><td><div class="actions"><button :disabled="busy || loading" @click="disputeMatch = match; editMatch = null; error = ''; notice = ''">Оспорить</button><button v-if="isAdmin" :disabled="busy || loading" @click="editMatch = match; disputeMatch = null">Редактировать</button></div></td></tr></tbody></table></div>
       <nav v-if="selected.history.last_page > 1" class="pagination" aria-label="История результатов"><button :disabled="busy || loading || selected.history.current_page === 1" @click="openEvent(selected.id, selected.history.current_page - 1)">Назад</button><span>{{ selected.history.current_page }} / {{ selected.history.last_page }}</span><button :disabled="busy || loading || selected.history.current_page === selected.history.last_page" @click="openEvent(selected.id, selected.history.current_page + 1)">Далее</button></nav>
       </details>
-      <form v-if="disputeMatch" class="panel" @submit.prevent="sendDispute"><h3>Оспорить: {{ disputeMatch.home_team.name }} — {{ disputeMatch.away_team.name }}</h3><fieldset :disabled="busy"><label>Причина<textarea v-model.trim="disputeReason" rows="3" required maxlength="2000"></textarea></label><p class="muted">Обращение увидит только администратор. Результат автоматически не меняется.</p><div class="actions"><button class="accent" type="submit">Отправить</button><button type="button" @click="disputeMatch = null">Отмена</button></div></fieldset></form>
+      <MatchDisputeDialog v-if="disputeMatch" :key="disputeMatch.id" :event-id="selected.id" :match="disputeMatch" @sent="disputeSent" @close="disputeMatch = null" />
       <AdminMatchEditor v-if="isAdmin && editMatch" :key="editMatch.id" :event-id="selected.id" :match="editMatch" @updated="adminUpdated" @close="editMatch = null" />
     </template>
 

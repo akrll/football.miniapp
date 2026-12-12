@@ -28,7 +28,7 @@ final class PlayEvents
         Football::organizer($actor);
         $count = Validation::integer($data, 'team_count', 2, 32);
         $fields = Validation::integer($data, 'field_count', 1, intdiv($count, 2));
-        $name = Validation::text($data, 'name');
+        $name = Validation::text($data, 'name', false);
         $starts = Validation::date($data);
         $venue = Validation::text($data, 'venue', false);
         $teams = $data['teams'] ?? null;
@@ -65,6 +65,19 @@ final class PlayEvents
             $validated[] = ['name' => $teamName, 'players' => $roster];
         }
         $id = $this->db->transaction(function () use ($actor, $name, $starts, $venue, $count, $fields, $validated): int {
+            if ($name === null) {
+                $base = 'Футбольное мероприятие '.(new \DateTimeImmutable($starts))->format('d.m.Y');
+                $name = $base;
+                if ($this->db->one('SELECT id FROM play_events WHERE name = ?', [$name])) {
+                    $time = new \DateTimeImmutable('now', new \DateTimeZone(Config::get('APP_TIMEZONE', 'UTC')));
+                    $name = $base.' '.$time->format('H:i:s');
+                    $suffix = 2;
+                    $timedName = $name;
+                    while ($this->db->one('SELECT id FROM play_events WHERE name = ?', [$name])) {
+                        $name = $timedName.' ('.$suffix++.')';
+                    }
+                }
+            }
             $this->db->run('INSERT INTO play_events (organizer_id, name, starts_at, venue, team_count, field_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [$actor['id'], $name, $starts, $venue, $count, $fields, gmdate('Y-m-d H:i:s')]);
             $id = (int) $this->db->connection()->lastInsertId();
             foreach ($validated as $i => $team) {
@@ -158,6 +171,26 @@ final class PlayEvents
         return $this->detail($id);
     }
 
+    public function resume(int $id, array $actor): array
+    {
+        Users::admin($actor);
+        $this->mutate($id, $actor, function (array $event) use ($id): void {
+            if ($event['status'] !== 'finished') {
+                throw new ApiException(409, 'Возобновить можно только завершенное мероприятие.');
+            }
+            // An event finished before its first start still needs opening pairs.
+            $status = (int) $event['current_round'] === 0 ? 'planned' : 'active';
+            $this->db->run('UPDATE play_events SET status = ?, finished_at = NULL WHERE id = ?', [$status, $id]);
+            if ($status === 'active') {
+                // Preserve already played matches, assigned fields, sequence and notes.
+                $this->db->run("UPDATE play_matches SET status = CASE WHEN started_at IS NULL THEN 'queued' ELSE 'playing' END WHERE event_id = ? AND round_no = ? AND status = 'cancelled'", [$id, $event['current_round']]);
+                $event['status'] = 'active';
+                $this->fillFields($event);
+            }
+        });
+        return $this->detail($id);
+    }
+
     public function addNote(int $id, int $matchId, array $data, array $actor): array
     {
         $this->mutate($id, $actor, function (array $event) use ($id, $matchId, $data, $actor): void {
@@ -167,7 +200,7 @@ final class PlayEvents
                 throw new ApiException(409, 'Пометки можно добавлять только к текущему матчу.');
             }
             $type = $data['type'] ?? null;
-            if (!in_array($type, ['foul', 'goal', 'var'], true)) { Validation::fail('type', 'Выберите тип события: фол, гол или VAR.'); }
+            if (!in_array($type, ['foul', 'goal', 'var', 'save'], true)) { Validation::fail('type', 'Выберите тип события: фол, гол, VAR или сейв.'); }
             $time = $data['occurred_time'] ?? null;
             if (!is_string($time) || !preg_match('/\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\z/', $time)) {
                 Validation::fail('occurred_time', 'Укажите время в формате ЧЧ:ММ.');
@@ -213,7 +246,7 @@ final class PlayEvents
                 $type = $data['type'] ?? null;
                 $time = $data['occurred_time'] ?? null;
                 $side = $data['goal_side'] ?? null;
-                if (!in_array($type, ['foul', 'goal', 'var'], true)) { Validation::fail('type', 'Выберите тип события.'); }
+                if (!in_array($type, ['foul', 'goal', 'var', 'save'], true)) { Validation::fail('type', 'Выберите тип события.'); }
                 if (!is_string($time) || !preg_match('/\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\z/', $time)) { Validation::fail('occurred_time', 'Укажите время ЧЧ:ММ.'); }
                 if (!in_array($side, ['near', 'far'], true)) { Validation::fail('goal_side', 'Выберите ворота.'); }
                 $this->db->run('UPDATE play_match_notes SET type = ?, occurred_time = ?, goal_side = ? WHERE id = ?', [$type, $time, $side, $noteId]);
@@ -260,6 +293,30 @@ final class PlayEvents
     private function audit(int $matchId, array $actor, string $action, ?array $before, ?array $after): void
     {
         $this->db->run('INSERT INTO match_audit (match_id, actor_id, actor_name, action, before_json, after_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [$matchId, $actor['id'], $actor['name'], $action, $before === null ? null : json_encode($before, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), $after === null ? null : json_encode($after, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), gmdate('Y-m-d H:i:s')]);
+    }
+
+    public function summary(int $id): array
+    {
+        return $this->db->transaction(function () use ($id): array {
+            $event = $this->detail($id);
+            if ($event['status'] !== 'finished') {
+                throw new ApiException(409, 'Итоги можно сформировать только для завершенной игры.');
+            }
+            $standings = array_map(static fn (array $row): array => [
+                'name' => $row['team']['name'], 'position' => $row['team']['position'],
+                'played' => $row['played'], 'wins' => $row['wins'], 'draws' => $row['draws'],
+                'losses' => $row['losses'], 'points' => $row['points'],
+            ], $event['standings']);
+            usort($standings, static fn (array $a, array $b): int => $b['points'] <=> $a['points'] ?: $a['position'] <=> $b['position']);
+            $notes = $this->db->all('SELECT m.round_no, m.field_no, h.name AS home_name, a.name AS away_name, m.is_counted, n.occurred_time, n.type, n.goal_side FROM play_match_notes n JOIN play_matches m ON m.id = n.match_id JOIN play_teams h ON h.id = m.home_team_id JOIN play_teams a ON a.id = m.away_team_id WHERE m.event_id = ? ORDER BY m.round_no, m.sequence_no, n.occurred_time, n.id', [$id]);
+            foreach ($notes as &$note) {
+                $note['round_no'] = (int) $note['round_no'];
+                $note['field_no'] = (int) $note['field_no'];
+                $note['is_counted'] = (bool) $note['is_counted'];
+            }
+            unset($note);
+            return ['id' => $event['id'], 'name' => $event['name'], 'starts_at' => $event['starts_at'], 'completed_rounds' => $event['completed_rounds'], 'standings' => $standings, 'notes' => $notes];
+        });
     }
 
     public function detail(int $id, int $historyPage = 1): array

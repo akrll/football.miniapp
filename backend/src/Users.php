@@ -92,6 +92,34 @@ final class Users
         if ($id === (int) $actor['id'] && isset($updates['role']) && $updates['role'] !== 'admin') {
             throw new ApiException(422, 'Нельзя снять свою роль администратора.');
         }
+        return $this->saveUpdates($id, $updates, $actor, $session);
+    }
+
+    public function updateProfile(array $data, array $actor, SessionStore $session): array
+    {
+        if (array_diff(array_keys($data), ['name', 'email', 'password', 'current_password'])) {
+            throw new ApiException(422, 'В профиле можно изменять только имя, email и пароль.');
+        }
+        $id = (int) $actor['id'];
+        $user = $this->find($id);
+        $updates = [];
+        if (array_key_exists('name', $data)) { $updates['name'] = Validation::text($data, 'name'); }
+        if (array_key_exists('email', $data)) { $updates['email'] = Validation::email($data); }
+        if (isset($data['password']) && $data['password'] !== '') {
+            $updates['password'] = password_hash(Validation::password($data), PASSWORD_DEFAULT);
+        }
+        if (isset($updates['password']) || (isset($updates['email']) && $updates['email'] !== $user['email'])) {
+            $password = $data['current_password'] ?? null;
+            if (!is_string($password) || strlen($password) > 4096 || !password_verify($password, $user['password'])) {
+                Validation::fail('current_password', 'Для смены email или пароля укажите верный текущий пароль.');
+            }
+        }
+        if (isset($updates['email'])) { $this->uniqueEmail($updates['email'], $id); }
+        return $this->saveUpdates($id, $updates, $actor, $session);
+    }
+
+    private function saveUpdates(int $id, array $updates, array $actor, SessionStore $session): array
+    {
         $passwordChanged = isset($updates['password']);
         $updates['updated_at'] = gmdate('Y-m-d H:i:s');
         $columns = implode(', ', array_map(static fn (string $field): string => "$field = ?", array_keys($updates)));

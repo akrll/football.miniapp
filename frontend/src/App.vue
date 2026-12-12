@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import UsersPage from './UsersPage.vue'
+import ProfileForm from './ProfileForm.vue'
 import DisputesPage from './DisputesPage.vue'
 import GamesPage from './GamesPage.vue'
 import { api } from './api'
@@ -9,7 +10,6 @@ const user = ref(null), error = ref(''), busy = ref(false), loading = ref(true)
 const email = ref(''), password = ref('')
 const isAdmin = computed(() => user.value?.roles.some(role => role.name === 'admin'))
 const canManageUsers = computed(() => user.value?.roles.some(role => ['admin', 'organizer'].includes(role.name)))
-const roleNames = { admin: 'Администратор', organizer: 'Организатор', player: 'Игрок' }
 const page = ref('games')
 const gameId = ref(null)
 function syncPage() {
@@ -74,7 +74,7 @@ onMounted(async () => {
       <button class="primary" :disabled="busy">{{ busy ? 'Входим…' : 'Войти' }}</button>
     </form>
     <section v-else>
-      <section v-if="page === 'profile'" aria-labelledby="profile-title"><div class="section-heading"><h1 id="profile-title">Профиль</h1><a class="button-link" href="/games/" @click="navigate($event, '/games/')">К играм</a></div><div class="panel"><dl class="profile-details"><dt>Имя</dt><dd>{{ user.name }}</dd><dt>Email для входа</dt><dd>{{ user.email }}</dd><dt>Права доступа</dt><dd>{{ user.roles.map(role => roleNames[role.name] || role.name).join(', ') }}</dd></dl></div><DisputesPage v-if="isAdmin" /><UsersPage v-if="canManageUsers" :current-user="user" @updated="user = $event" /></section>
+      <section v-if="page === 'profile'" aria-labelledby="profile-title"><div class="section-heading"><h1 id="profile-title">Профиль</h1><a class="button-link" href="/games/" @click="navigate($event, '/games/')">К играм</a></div><ProfileForm :current-user="user" @updated="user = $event" /><DisputesPage v-if="isAdmin" /><UsersPage v-if="canManageUsers" :current-user="user" /></section>
       <GamesPage v-else-if="page === 'games'" :current-user="user" :game-id="gameId" @navigate="goTo" />
       <p v-else role="alert" class="error">Страница не найдена. Выберите раздел в меню.</p>
     </section>

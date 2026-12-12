@@ -64,6 +64,7 @@ final class Application
             return self::json(Users::present($user))->withHeader('Set-Cookie', $cookie);
         });
         $app->get('/api/me', static fn (Request $request): Response => self::json(Users::present($request->getAttribute('user'))));
+        $app->patch('/api/me', static fn (Request $request): Response => self::json(Users::present($users->updateProfile(self::body($request), $request->getAttribute('user'), $session))));
         $app->post('/api/logout', static function () use ($session, $csrf): Response {
             $session->clear();
             $session->rotate();
@@ -72,7 +73,8 @@ final class Application
 
         $app->get('/api/users', static function (Request $request) use ($db): Response {
             Users::manager($request->getAttribute('user'));
-            return self::json(self::paginate($db, $request, 'users', 'deleted_at IS NULL', 'id DESC', 25, [Users::class, 'present']));
+            $actorId = (int) $request->getAttribute('user')['id'];
+            return self::json(self::paginate($db, $request, 'users', 'deleted_at IS NULL AND id <> '.$actorId, 'id DESC', 25, [Users::class, 'present']));
         });
         $app->post('/api/users', static function (Request $request) use ($users): Response {
             Users::manager($request->getAttribute('user'));
@@ -103,9 +105,11 @@ final class Application
         $app->get('/api/events', static fn (Request $request): Response => self::json($events->listing(self::pageParameter($request, 'page'))));
         $app->post('/api/events', static fn (Request $request): Response => self::json($events->create(self::body($request), $request->getAttribute('user')), 201));
         $app->get('/api/events/{id:[0-9]+}', static fn (Request $request, Response $response, array $args): Response => self::json($events->detail((int) $args['id'], self::pageParameter($request, 'history_page'))));
+        $app->get('/api/events/{id:[0-9]+}/summary', static fn (Request $request, Response $response, array $args): Response => self::json($events->summary((int) $args['id'])));
         $app->post('/api/events/{id:[0-9]+}/start', static fn (Request $request, Response $response, array $args): Response => self::json($events->start((int) $args['id'], self::body($request), $request->getAttribute('user'))));
         $app->post('/api/events/{id:[0-9]+}/matches/{matchId:[0-9]+}/result', static fn (Request $request, Response $response, array $args): Response => self::json($events->result((int) $args['id'], (int) $args['matchId'], self::body($request), $request->getAttribute('user'))));
         $app->post('/api/events/{id:[0-9]+}/finish', static fn (Request $request, Response $response, array $args): Response => self::json($events->finish((int) $args['id'], $request->getAttribute('user'))));
+        $app->post('/api/events/{id:[0-9]+}/resume', static fn (Request $request, Response $response, array $args): Response => self::json($events->resume((int) $args['id'], $request->getAttribute('user'))));
         $app->post('/api/events/{id:[0-9]+}/matches/{matchId:[0-9]+}/notes', static fn (Request $request, Response $response, array $args): Response => self::json($events->addNote((int) $args['id'], (int) $args['matchId'], self::body($request), $request->getAttribute('user'))));
 
         $app->post('/api/events/{id:[0-9]+}/matches/{matchId:[0-9]+}/disputes', static function (Request $request, Response $response, array $args) use ($events): Response {

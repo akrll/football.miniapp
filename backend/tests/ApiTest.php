@@ -151,9 +151,52 @@ final class ApiTest extends TestCase
         self::assertSame(422, $this->request('PATCH', '/api/users/'.$admin['id'], ['role' => 'player'])[0]);
         self::assertSame(422, $this->request('DELETE', '/api/users/'.$admin['id'])[0]);
         self::assertSame(204, $this->request('DELETE', '/api/users/'.$id)[0]);
-        self::assertSame(1, $this->request('GET', '/api/users')[1]['total']);
+        self::assertSame(0, $this->request('GET', '/api/users')[1]['total']);
         self::assertSame(404, $this->request('PATCH', '/api/users/'.$id, ['name' => 'Возврат'])[0]);
         self::assertNotNull($this->db->one('SELECT deleted_at FROM users WHERE id = ?', [$id])['deleted_at']);
+    }
+
+    public function test_all_roles_can_edit_their_own_profile_without_changing_permissions(): void
+    {
+        foreach (['admin', 'organizer', 'player'] as $role) {
+            $user = $this->account($role);
+            $this->actAs($user);
+            self::assertSame(419, $this->request('PATCH', '/api/me', ['name' => 'Новое имя'], false)[0]);
+            [$status, $profile] = $this->request('PATCH', '/api/me', ['name' => 'Новое имя', 'password' => '']);
+            self::assertSame(200, $status);
+            self::assertSame('Новое имя', $profile['name']);
+            self::assertSame($role, $profile['roles'][0]['name']);
+            self::assertArrayNotHasKey('password', $profile);
+            self::assertSame(422, $this->request('PATCH', '/api/me', ['role' => 'admin'])[0]);
+            self::assertSame(422, $this->request('PATCH', '/api/me', ['id' => 999])[0]);
+            self::assertSame(422, $this->request('PATCH', '/api/me', ['password' => 'new-profile-password-123'])[0]);
+            self::assertSame(422, $this->request('PATCH', '/api/me', ['email' => 'profile-'.$role.'@example.com', 'current_password' => 'wrong'])[0]);
+            $other = $this->account();
+            self::assertSame(422, $this->request('PATCH', '/api/me', ['email' => $other['email'], 'current_password' => 'example-password-123'])[0]);
+            [$status, $profile] = $this->request('PATCH', '/api/me', ['email' => 'profile-'.$role.'@example.com', 'password' => 'new-profile-password-123', 'current_password' => 'example-password-123']);
+            self::assertSame(200, $status);
+            self::assertSame('profile-'.$role.'@example.com', $profile['email']);
+            self::assertSame(200, $this->request('GET', '/api/me')[0]);
+            self::assertTrue(password_verify('new-profile-password-123', $this->db->one('SELECT password FROM users WHERE id = ?', [$user['id']])['password']));
+            $this->actAs($user);
+            self::assertSame(401, $this->request('GET', '/api/me')[0]);
+        }
+    }
+
+    public function test_users_list_excludes_current_account_from_rows_and_totals(): void
+    {
+        $admin = $this->account('admin');
+        $organizer = $this->account('organizer');
+        $player = $this->account();
+        foreach ([$admin, $organizer] as $actor) {
+            $this->actAs($actor);
+            [$status, $list] = $this->request('GET', '/api/users');
+            self::assertSame(200, $status);
+            self::assertSame(2, $list['total']);
+            self::assertCount(2, $list['data']);
+            self::assertNotContains($actor['id'], array_column($list['data'], 'id'));
+            self::assertContains($player['id'], array_column($list['data'], 'id'));
+        }
     }
 
     public function test_non_admin_roles_cannot_manage_users(): void
