@@ -1,5 +1,46 @@
 /.build-tmp/
 /.idea/
+/backend/.idea/
+/.vscode/
+/.fleet/
+/.history/
+/.codex/
+/.cursor/
+/.junie/
+/.cache/
 /dist/
 /frontend/node_modules/
 /frontend/dist/
+/frontend/.vite/
+/frontend/.cache/
+/frontend/coverage/
+/frontend/test-results/
+/frontend/playwright-report/
+/node_modules/
+/coverage/
+/test-results/
+/playwright-report/
+/backups/
+/backend/backups/
+
+# Local environment settings; keep deployment templates.
+.env
+.env.*
+!.env.example
+!.env.production.example
+
+# Operating system, editor and tool output.
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.log
+*.swp
+*.swo
+*~
+*.orig
+*.rej
+/.phpunit.cache/
+/.phpunit.result.cache
+
+# assets/, index.html and backend/vendor/ are intentionally tracked:
+# main contains the ready-to-upload application.

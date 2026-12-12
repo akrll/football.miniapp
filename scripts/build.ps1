@@ -1,8 +1,5 @@
-param([switch] $UpdateDeployBranch)
-
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-$release = Join-Path $projectRoot ('dist/release-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $buildTemp = Join-Path $projectRoot '.build-tmp'
 New-Item -ItemType Directory -Force -Path $buildTemp | Out-Null
 $env:TEMP = $buildTemp
@@ -15,45 +12,16 @@ function Invoke-Checked([scriptblock] $Command) {
     if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code $LASTEXITCODE" }
 }
 
+$branch = & git -c "safe.directory=$($projectRoot.Replace('\', '/'))" -C $projectRoot symbolic-ref --short HEAD
+if ($LASTEXITCODE -ne 0 -or $branch -ne 'main') { throw 'Run this build from the main branch.' }
+
 Push-Location (Join-Path $projectRoot 'frontend')
 try {
     Invoke-Checked { npm.cmd ci }
     Invoke-Checked { npm.cmd run build }
 } finally { Pop-Location }
 
-New-Item -ItemType Directory -Path $release | Out-Null
-$application = Join-Path $release 'backend'
-New-Item -ItemType Directory -Path $application | Out-Null
-# Копируем только необходимые исходники, без локальной БД, секретов и кешей.
-foreach ($directory in @('app', 'config', 'routes')) {
-    Copy-Item -LiteralPath (Join-Path $projectRoot "backend/$directory") -Destination $application -Recurse
-}
-foreach ($file in @('artisan', 'composer.json', 'composer.lock', '.env.production.example')) {
-    Copy-Item -LiteralPath (Join-Path $projectRoot "backend/$file") -Destination $application
-}
-foreach ($directory in @('bootstrap/cache', 'database/migrations', 'database/seeders', 'public', 'resources/views', 'storage/app/public', 'storage/framework/cache/data', 'storage/framework/sessions', 'storage/framework/views', 'storage/logs')) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $application $directory) | Out-Null
-}
-Copy-Item -LiteralPath (Join-Path $projectRoot 'backend/bootstrap/app.php') -Destination (Join-Path $application 'bootstrap')
-Copy-Item -LiteralPath (Join-Path $projectRoot 'backend/bootstrap/providers.php') -Destination (Join-Path $application 'bootstrap')
-Copy-Item -Path (Join-Path $projectRoot 'backend/database/migrations/*.php') -Destination (Join-Path $application 'database/migrations')
-Copy-Item -Path (Join-Path $projectRoot 'backend/database/seeders/*.php') -Destination (Join-Path $application 'database/seeders')
-foreach ($file in @('index.php', '.htaccess')) {
-    Copy-Item -LiteralPath (Join-Path $projectRoot $file) -Destination $release
-}
-foreach ($file in @('favicon.ico', 'robots.txt')) {
-    Copy-Item -LiteralPath (Join-Path $projectRoot "backend/public/$file") -Destination $release
-}
-Copy-Item -LiteralPath (Join-Path $projectRoot 'scripts/private.htaccess') -Destination (Join-Path $application '.htaccess')
-Copy-Item -Path (Join-Path $projectRoot 'frontend/dist/*') -Destination $release -Recurse -Force
-# Keep runtime directories present in Git without tracking server data.
-foreach ($directory in @('bootstrap/cache', 'storage/app/public', 'storage/framework/cache/data', 'storage/framework/sessions', 'storage/framework/views', 'storage/logs')) {
-    [IO.File]::WriteAllText((Join-Path $application "$directory/.gitignore"), "*`n!.gitignore`n")
-}
-$runtimeIgnores = "/backend/.env`n/backend/.env.*`n!/backend/.env.production.example`n/backend/database/*.sqlite*`n"
-[IO.File]::WriteAllText((Join-Path $release '.gitignore'), $runtimeIgnores)
-# Зависимости устанавливаются в отдельный релиз, рабочий vendor не меняется.
-Push-Location $application
+Push-Location (Join-Path $projectRoot 'backend')
 try {
     $composerCommand = Get-Command composer
     $composerPhar = Join-Path (Split-Path $composerCommand.Source -Parent) 'composer.phar'
@@ -62,10 +30,20 @@ try {
     } else {
         Invoke-Checked { composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction }
     }
-    # Манифесты с абсолютными путями будут пересозданы на целевом сервере.
-    Get-ChildItem -LiteralPath (Join-Path $application 'bootstrap/cache') -Filter '*.php' | Remove-Item -Force
+    Get-ChildItem -LiteralPath (Join-Path $projectRoot 'backend/bootstrap/cache') -Filter '*.php' | Remove-Item -Force
 } finally { Pop-Location }
-if ($UpdateDeployBranch) {
-    & (Join-Path $PSScriptRoot 'prepare-deploy.ps1') -ReleasePath $release
+
+# Replace only generated assets. Never remove application data.
+$assetDirectory = [IO.Path]::GetFullPath((Join-Path $projectRoot 'assets'))
+if ((Split-Path $assetDirectory -Parent) -ne $projectRoot) { throw 'Unexpected assets path.' }
+if (Test-Path -LiteralPath $assetDirectory) { Remove-Item -LiteralPath $assetDirectory -Recurse -Force }
+Copy-Item -LiteralPath (Join-Path $projectRoot 'frontend/dist/assets') -Destination $projectRoot -Recurse
+Copy-Item -LiteralPath (Join-Path $projectRoot 'frontend/dist/index.html') -Destination $projectRoot -Force
+foreach ($file in @('favicon.ico', 'robots.txt')) {
+    Copy-Item -LiteralPath (Join-Path $projectRoot "backend/public/$file") -Destination $projectRoot -Force
 }
-Write-Host "Release ready: $release"
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'private.htaccess') -Destination (Join-Path $projectRoot 'backend/.htaccess') -Force
+# Package ignore rules must not hide files from the production vendor tree.
+Get-ChildItem -LiteralPath (Join-Path $projectRoot 'backend/vendor') -Filter '.gitignore' -Recurse -Force -File | Remove-Item -Force
+Write-Host 'Build ready in main: index.php, index.html, assets/ and backend/vendor/.'
+Write-Host 'Review and commit the changes, then push main. No commits or pushes were made.'

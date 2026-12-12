@@ -40,12 +40,12 @@ php artisan app:create-admin admin@example.com
 Из корня проекта:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -UpdateDeployBranch
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 ```
 
-Команда собирает фронтенд, устанавливает production PHP-зависимости в отдельный комплект и обновляет **локальную ветку `deploy`**. Рабочая ветка и ее индекс не переключаются, исходники не коммитятся автоматически. Для создания коммита должны быть настроены `git user.name` и `git user.email`. Отправки на сервер или в удаленный репозиторий команда не делает.
+Команда работает прямо в **ветке `main`**: собирает фронтенд в корневые `index.html` и `assets/`, устанавливает production PHP-зависимости в `backend/vendor`. Эти готовые файлы коммитятся вместе с исходниками. Отдельных веток и каталогов релизов не требуется. Скрипт не создает коммиты и ничего не отправляет в удаленный репозиторий.
 
-Структура `deploy` и `dist/release-ДАТА/`:
+Структура проекта в `main`:
 
 ```text
 index.php          # точка входа; корень сайта — прямо этот каталог
@@ -55,20 +55,22 @@ assets/            # готовые JS/CSS
 backend/           # Laravel, vendor, миграции, шаблон настроек
 ```
 
-Node.js и Composer на сервере не нужны. Ветка содержит готовый `vendor`. Локальные `.env`, SQLite, кеши и логи в комплект не попадают. Без `-UpdateDeployBranch` создается только каталог релиза.
+Node.js и Composer на сервере не нужны. Git учитывает готовые `assets/`, `index.html` и `backend/vendor/`. Локальные `.env`, SQLite, кеши, логи и node_modules игнорируются. Перед каждым коммитом для публикации запускайте сборку, чтобы в vendor оставались только production-зависимости. Для локальных тестов сначала выполните `composer install` в backend (он вернет dev-зависимости), затем после тестов снова запустите сборку.
 
 ### Первая загрузка
 
-После сборки отправьте готовую ветку в свой репозиторий:
+После сборки добавьте изменения в коммит и отправьте `main`:
 
 ```sh
-git push origin deploy
+git add .
+git commit -m "Build application"
+git push origin main
 ```
 
 На сервере, в пустом каталоге сайта (замените URL своим):
 
 ```sh
-git clone --branch deploy --single-branch <URL-репозитория> .
+git clone --branch main --single-branch <URL-репозитория> .
 cp backend/.env.production.example backend/.env
 ```
 
@@ -89,10 +91,10 @@ php backend/artisan app:create-admin admin@example.com
 
 ### Обновления
 
-Локально повторите сборку с `-UpdateDeployBranch`, затем `git push origin deploy`. На сервере:
+Локально повторите сборку, закоммитьте изменения и выполните `git push origin main`. На сервере:
 
 ```sh
-git pull --ff-only origin deploy
+git pull --ff-only origin main
 php backend/artisan optimize:clear
 php backend/artisan migrate --force
 php backend/artisan db:seed --class=RoleSeeder --force
