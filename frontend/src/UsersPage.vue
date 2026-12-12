@@ -1,9 +1,11 @@
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from './api'
 
 const props = defineProps({ currentUser: { type: Object, required: true } })
 const emit = defineEmits(['updated'])
+const isAdmin = computed(() => props.currentUser.roles.some(role => role.name === 'admin'))
+const canEdit = account => isAdmin.value || account.roles.some(role => role.name === 'player')
 const roles = [
   { value: 'player', name: 'Игрок', description: 'Просмотр команд и матчей.' },
   { value: 'organizer', name: 'Организатор', description: 'Создание команд и матчей, изменение своих матчей.' },
@@ -65,7 +67,7 @@ onMounted(() => load())
         <label>{{ editingId ? 'Новый пароль' : 'Пароль' }}<input v-model="form.password" type="password" :required="!editingId" minlength="12" autocomplete="new-password"><small class="muted">{{ editingId ? 'Оставьте пустым, чтобы сохранить текущий.' : 'Не менее 12 символов (максимум 72 байта).' }}</small></label>
         <label>Повторите пароль<input v-model="form.confirmation" type="password" :required="Boolean(form.password)" autocomplete="new-password"></label>
       </div>
-      <label>Права доступа<select v-model="form.role" :disabled="editingId === currentUser.id"><option v-for="role in roles" :key="role.value" :value="role.value">{{ role.name }}</option></select></label>
+      <label>Права доступа<select v-model="form.role" :disabled="editingId === currentUser.id"><option v-for="role in (isAdmin ? roles : roles.filter(role => role.value === 'player'))" :key="role.value" :value="role.value">{{ role.name }}</option></select></label>
       <p class="muted">{{ roles.find(role => role.value === form.role)?.description }}</p>
       <p v-if="editingId === currentUser.id" class="muted">Собственную роль администратора изменить нельзя.</p>
       <div class="actions"><button class="accent" type="submit">{{ saving ? 'Сохраняем…' : 'Сохранить' }}</button><button type="button" @click="closeForm">Отмена</button></div></fieldset>
@@ -78,7 +80,7 @@ onMounted(() => load())
     <div v-else-if="!users.length" class="panel muted">Пользователей пока нет.</div>
     <div v-else class="panel table-container"><table><thead><tr><th scope="col">Имя</th><th scope="col">Email для входа</th><th scope="col">Права</th><th scope="col">Действия</th></tr></thead>
       <tbody><tr v-for="account in users" :key="account.id"><td>{{ account.name }} <small v-if="account.id === currentUser.id" class="muted">(вы)</small></td><td>{{ account.email }}</td><td>{{ roleName(account) }}</td>
-        <td><div class="actions"><button :disabled="saving || deleting" :aria-label="`Редактировать ${account.name}`" @click="openForm(account)">Изменить</button><button class="danger" :disabled="account.id === currentUser.id || saving || deleting" :title="account.id === currentUser.id ? 'Нельзя удалить собственный аккаунт' : ''" :aria-label="`Удалить ${account.name}`" @click="closeForm(); error = ''; notice = ''; deleteTarget = account">Удалить</button></div></td>
+        <td><div class="actions"><button :disabled="!canEdit(account) || saving || deleting" :aria-label="`Редактировать ${account.name}`" @click="openForm(account)">Изменить</button><button class="danger" :disabled="!canEdit(account) || account.id === currentUser.id || saving || deleting" :title="account.id === currentUser.id ? 'Нельзя удалить собственный аккаунт' : ''" :aria-label="`Удалить ${account.name}`" @click="closeForm(); error = ''; notice = ''; deleteTarget = account">Удалить</button></div></td>
       </tr></tbody></table></div>
     <nav v-if="lastPage > 1" class="pagination" aria-label="Страницы пользователей"><button :disabled="page === 1 || loading || saving || deleting" @click="load(page - 1)">Назад</button><span>Страница {{ page }} из {{ lastPage }}</span><button :disabled="page === lastPage || loading || saving || deleting" @click="load(page + 1)">Далее</button></nav>
   </section>

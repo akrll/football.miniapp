@@ -13,6 +13,8 @@ return array(
     'App\\Football' => $baseDir . '/src/Football.php',
     'App\\LoginLimiter' => $baseDir . '/src/LoginLimiter.php',
     'App\\NativeSession' => $baseDir . '/src/NativeSession.php',
+    'App\\PlayEvents' => $baseDir . '/src/PlayEvents.php',
+    'App\\RoundRobin' => $baseDir . '/src/RoundRobin.php',
     'App\\SessionStore' => $baseDir . '/src/SessionStore.php',
     'App\\Users' => $baseDir . '/src/Users.php',
     'App\\Validation' => $baseDir . '/src/Validation.php',

@@ -62,7 +62,8 @@ final class Validation
     {
         $value = $data[$field] ?? null;
         if ((!is_int($value) && !is_string($value)) || filter_var($value, FILTER_VALIDATE_INT) === false || (int) $value < $min || (int) $value > $max) {
-            self::fail($field, "Поле {$field} должно быть целым числом от {$min} до {$max}.");
+            $label = ['team_count' => 'Количество команд', 'field_count' => 'Количество полей', 'home_score' => 'Счет первой команды', 'away_score' => 'Счет второй команды', 'home_team_id' => 'Первая команда', 'away_team_id' => 'Вторая команда'][$field] ?? $field;
+            self::fail($field, "{$label}: укажите целое число от {$min} до {$max}.");
         }
         return (int) $value;
     }

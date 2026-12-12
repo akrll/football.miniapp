@@ -1,32 +1,62 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import UsersPage from './UsersPage.vue'
+import DisputesPage from './DisputesPage.vue'
+import GamesPage from './GamesPage.vue'
 import { api } from './api'
 
-const user = ref(null), games = ref([]), error = ref(''), busy = ref(false), loading = ref(true)
+const user = ref(null), error = ref(''), busy = ref(false), loading = ref(true)
 const email = ref(''), password = ref('')
 const isAdmin = computed(() => user.value?.roles.some(role => role.name === 'admin'))
-const page = ref(location.hash === '#users' ? 'users' : 'games')
-function syncPage() { page.value = location.hash === '#users' ? 'users' : 'games' }
+const canManageUsers = computed(() => user.value?.roles.some(role => ['admin', 'organizer'].includes(role.name)))
+const roleNames = { admin: 'Администратор', organizer: 'Организатор', player: 'Игрок' }
+const page = ref('games')
+const gameId = ref(null)
+function syncPage() {
+  let path = location.pathname
+  if (path === '/' || path === '/index.php') path = location.hash === '#users' ? '/users/' : '/games/'
+  if (path === '/games' || path === '/users' || path === '/profile') path += '/'
+  if (/^\/games\/[1-9]\d*$/.test(path)) path += '/'
+  if (path === '/users/') path = '/profile/'
+  if (path !== location.pathname || ['#games', '#users'].includes(location.hash)) {
+    history.replaceState(null, '', path + location.search)
+  }
+  const detail = path.match(/^\/games\/([1-9]\d*)\/$/)
+  gameId.value = detail && Number.isSafeInteger(Number(detail[1])) ? Number(detail[1]) : null
+  page.value = path === '/profile/' ? 'profile' : path === '/games/' || gameId.value !== null ? 'games' : 'not-found'
+}
+function goTo(path) {
+  if (location.pathname !== path) history.pushState(null, '', path)
+  syncPage()
+}
+function navigate(event, path) {
+  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  goTo(path)
+}
+syncPage()
+window.addEventListener('popstate', syncPage)
 window.addEventListener('hashchange', syncPage)
-onUnmounted(() => window.removeEventListener('hashchange', syncPage))
-async function loadGames() { games.value = (await api('/api/games')).data }
+onUnmounted(() => {
+  window.removeEventListener('popstate', syncPage)
+  window.removeEventListener('hashchange', syncPage)
+})
 async function login() {
   busy.value = true; error.value = ''
   try {
     await api('/api/csrf-cookie')
     user.value = await api('/api/login', { method: 'POST', body: { email: email.value, password: password.value } })
-    password.value = ''; await loadGames()
+    password.value = ''
   } catch (e) { error.value = e.message } finally { busy.value = false }
 }
 async function logout() {
-  try { await api('/api/logout', { method: 'POST' }); user.value = null; games.value = [] }
+  try { await api('/api/logout', { method: 'POST' }); user.value = null }
   catch (e) { error.value = e.message }
 }
 onMounted(async () => {
   try {
     const response = await fetch('/api/me', { headers: { Accept: 'application/json' } })
-    if (response.ok) { user.value = await response.json(); await loadGames() }
+    if (response.ok) { user.value = await response.json() }
     else if (response.status !== 401) throw new Error('Не удалось подключиться к API')
   } catch (e) { error.value = e.message } finally { loading.value = false }
 })
@@ -34,10 +64,7 @@ onMounted(async () => {
 
 <template>
   <main>
-    <header><span class="brand">⚽ Футбол</span><button v-if="user" @click="logout">Выйти</button></header>
-    <p class="eyebrow">УЧЕТ ФУТБОЛЬНЫХ ИГР</p>
-    <h1>Все игры в одном месте</h1>
-    <p class="muted">Расписание, команды и результаты ваших матчей.</p>
+    <header><a class="brand" href="/games/" @click="navigate($event, '/games/')">⚽ E-тетрадь v0.0.1</a><div v-if="user" class="account-actions"><a class="profile-link button-link" href="/profile/" @click="navigate($event, '/profile/')" :aria-current="page === 'profile' ? 'page' : undefined">{{ user.name }}</a><button @click="logout">Выйти</button></div></header>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <p v-if="loading">Загрузка…</p>
     <form v-else-if="!user" @submit.prevent="login" class="panel login">
@@ -47,18 +74,9 @@ onMounted(async () => {
       <button class="primary" :disabled="busy">{{ busy ? 'Входим…' : 'Войти' }}</button>
     </form>
     <section v-else>
-      <div class="panel"><h2>Привет, {{ user.name }}</h2><p class="muted">Роли: {{ user.roles.map(role => role.name).join(', ') }}</p></div>
-      <nav class="tabs" aria-label="Разделы"><a href="#games" :aria-current="page === 'games' ? 'page' : undefined">Матчи</a><a v-if="isAdmin" href="#users" :aria-current="page === 'users' ? 'page' : undefined">Пользователи</a></nav>
-      <UsersPage v-if="page === 'users' && isAdmin" :current-user="user" @updated="user = $event" />
-      <template v-else>
-      <h2>Матчи</h2>
-      <div v-if="!games.length" class="panel muted">Пока нет игр. Здесь появятся запланированные матчи.</div>
-      <article v-for="game in games" :key="game.id" class="panel game">
-        <h3>{{ game.home_team.name }} — {{ game.away_team.name }}</h3>
-        <p>{{ new Date(game.starts_at).toLocaleString('ru-RU') }} · {{ game.venue || 'Место не указано' }}</p>
-        <strong>{{ game.home_score ?? '—' }} : {{ game.away_score ?? '—' }}</strong>
-      </article>
-      </template>
+      <section v-if="page === 'profile'" aria-labelledby="profile-title"><div class="section-heading"><h1 id="profile-title">Профиль</h1><a class="button-link" href="/games/" @click="navigate($event, '/games/')">К играм</a></div><div class="panel"><dl class="profile-details"><dt>Имя</dt><dd>{{ user.name }}</dd><dt>Email для входа</dt><dd>{{ user.email }}</dd><dt>Права доступа</dt><dd>{{ user.roles.map(role => roleNames[role.name] || role.name).join(', ') }}</dd></dl></div><DisputesPage v-if="isAdmin" /><UsersPage v-if="canManageUsers" :current-user="user" @updated="user = $event" /></section>
+      <GamesPage v-else-if="page === 'games'" :current-user="user" :game-id="gameId" @navigate="goTo" />
+      <p v-else role="alert" class="error">Страница не найдена. Выберите раздел в меню.</p>
     </section>
   </main>
 </template>

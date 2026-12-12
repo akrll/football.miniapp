@@ -237,6 +237,8 @@ class ComposerStaticInit0f622a1fb4a926f35d0b65ddcfc1cedc
         'App\\Football' => __DIR__ . '/../..' . '/src/Football.php',
         'App\\LoginLimiter' => __DIR__ . '/../..' . '/src/LoginLimiter.php',
         'App\\NativeSession' => __DIR__ . '/../..' . '/src/NativeSession.php',
+        'App\\PlayEvents' => __DIR__ . '/../..' . '/src/PlayEvents.php',
+        'App\\RoundRobin' => __DIR__ . '/../..' . '/src/RoundRobin.php',
         'App\\SessionStore' => __DIR__ . '/../..' . '/src/SessionStore.php',
         'App\\Users' => __DIR__ . '/../..' . '/src/Users.php',
         'App\\Validation' => __DIR__ . '/../..' . '/src/Validation.php',

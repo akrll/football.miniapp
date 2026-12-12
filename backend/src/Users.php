@@ -27,8 +27,29 @@ final class Users
         }
     }
 
-    public function create(array $data): array
+    public static function manager(array $actor): void
     {
+        if (!in_array($actor['role'], ['admin', 'organizer'], true)) {
+            throw new ApiException(403, 'Управление пользователями недоступно.');
+        }
+    }
+
+    private static function manageTarget(array $actor, array $target): void
+    {
+        self::manager($actor);
+        if ($actor['role'] !== 'admin' && $target['role'] !== 'player') {
+            throw new ApiException(403, 'Организатор может управлять только аккаунтами игроков.');
+        }
+    }
+
+    public function create(array $data, ?array $actor = null): array
+    {
+        if ($actor !== null) {
+            self::manager($actor);
+            if ($actor['role'] !== 'admin' && ($data['role'] ?? 'player') !== 'player') {
+                throw new ApiException(403, 'Организатор может создавать только игроков.');
+            }
+        }
         $name = Validation::text($data, 'name');
         $email = Validation::email($data);
         $password = Validation::password($data);
@@ -48,8 +69,11 @@ final class Users
 
     public function update(int $id, array $data, array $actor, SessionStore $session): array
     {
-        self::admin($actor);
         $user = $this->find($id);
+        self::manageTarget($actor, $user);
+        if ($actor['role'] !== 'admin' && isset($data['role']) && $data['role'] !== 'player') {
+            throw new ApiException(403, 'Организатор не может назначать повышенные права.');
+        }
         $updates = [];
         foreach (['name', 'email', 'password', 'role'] as $field) {
             if (!array_key_exists($field, $data)) {
@@ -91,8 +115,7 @@ final class Users
 
     public function delete(int $id, array $actor): void
     {
-        self::admin($actor);
-        $this->find($id);
+        self::manageTarget($actor, $this->find($id));
         if ($id === (int) $actor['id']) {
             throw new ApiException(422, 'Нельзя удалить собственный аккаунт.');
         }

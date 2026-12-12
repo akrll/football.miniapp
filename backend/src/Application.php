@@ -28,6 +28,7 @@ final class Application
         $limiter ??= new LoginLimiter(dirname(__DIR__).'/storage/ratelimits');
         $users = new Users($db);
         $football = new Football($db);
+        $events = new PlayEvents($db);
         $app = AppFactory::create();
 
         $csrf = static function () use ($session): Response {
@@ -70,12 +71,12 @@ final class Application
         });
 
         $app->get('/api/users', static function (Request $request) use ($db): Response {
-            Users::admin($request->getAttribute('user'));
+            Users::manager($request->getAttribute('user'));
             return self::json(self::paginate($db, $request, 'users', 'deleted_at IS NULL', 'id DESC', 25, [Users::class, 'present']));
         });
         $app->post('/api/users', static function (Request $request) use ($users): Response {
-            Users::admin($request->getAttribute('user'));
-            return self::json(Users::present($users->create(self::body($request))), 201);
+            Users::manager($request->getAttribute('user'));
+            return self::json(Users::present($users->create(self::body($request), $request->getAttribute('user'))), 201);
         });
         $app->map(['PATCH', 'PUT'], '/api/users/{id:[0-9]+}', static function (Request $request, Response $response, array $args) use ($users, $session): Response {
             return self::json(Users::present($users->update((int) $args['id'], self::body($request), $request->getAttribute('user'), $session)));
@@ -90,6 +91,27 @@ final class Application
         $app->post('/api/games', static fn (Request $request): Response => self::json($football->createGame(self::body($request), $request->getAttribute('user')), 201));
         $app->get('/api/games/{id:[0-9]+}', static fn (Request $request, Response $response, array $args): Response => self::json($football->game((int) $args['id'])));
         $app->map(['PATCH', 'PUT'], '/api/games/{id:[0-9]+}', static fn (Request $request, Response $response, array $args): Response => self::json($football->updateGame((int) $args['id'], self::body($request), $request->getAttribute('user'))));
+
+        $app->get('/api/events', static fn (Request $request): Response => self::json($events->listing(self::pageParameter($request, 'page'))));
+        $app->post('/api/events', static fn (Request $request): Response => self::json($events->create(self::body($request), $request->getAttribute('user')), 201));
+        $app->get('/api/events/{id:[0-9]+}', static fn (Request $request, Response $response, array $args): Response => self::json($events->detail((int) $args['id'], self::pageParameter($request, 'history_page'))));
+        $app->post('/api/events/{id:[0-9]+}/start', static fn (Request $request, Response $response, array $args): Response => self::json($events->start((int) $args['id'], self::body($request), $request->getAttribute('user'))));
+        $app->post('/api/events/{id:[0-9]+}/matches/{matchId:[0-9]+}/result', static fn (Request $request, Response $response, array $args): Response => self::json($events->result((int) $args['id'], (int) $args['matchId'], self::body($request), $request->getAttribute('user'))));
+        $app->post('/api/events/{id:[0-9]+}/finish', static fn (Request $request, Response $response, array $args): Response => self::json($events->finish((int) $args['id'], $request->getAttribute('user'))));
+        $app->post('/api/events/{id:[0-9]+}/matches/{matchId:[0-9]+}/notes', static fn (Request $request, Response $response, array $args): Response => self::json($events->addNote((int) $args['id'], (int) $args['matchId'], self::body($request), $request->getAttribute('user'))));
+
+        $app->post('/api/events/{id:[0-9]+}/matches/{matchId:[0-9]+}/disputes', static function (Request $request, Response $response, array $args) use ($events): Response {
+            $events->dispute((int) $args['id'], (int) $args['matchId'], self::body($request), $request->getAttribute('user'));
+            return self::json(['message' => 'Обращение передано администратору.'], 201);
+        });
+        $app->patch('/api/events/{id:[0-9]+}/matches/{matchId:[0-9]+}/result', static fn (Request $request, Response $response, array $args): Response => self::json($events->correctResult((int) $args['id'], (int) $args['matchId'], self::body($request), $request->getAttribute('user'))));
+        $app->patch('/api/events/{id:[0-9]+}/matches/{matchId:[0-9]+}/notes/{noteId:[0-9]+}', static fn (Request $request, Response $response, array $args): Response => self::json($events->changeNote((int) $args['id'], (int) $args['matchId'], (int) $args['noteId'], self::body($request), $request->getAttribute('user'))));
+        $app->delete('/api/events/{id:[0-9]+}/matches/{matchId:[0-9]+}/notes/{noteId:[0-9]+}', static fn (Request $request, Response $response, array $args): Response => self::json($events->changeNote((int) $args['id'], (int) $args['matchId'], (int) $args['noteId'], null, $request->getAttribute('user'))));
+        $app->get('/api/admin/disputes', static fn (Request $request): Response => self::json($events->disputes(self::pageParameter($request, 'page'), $request->getAttribute('user'))));
+        $app->patch('/api/admin/disputes/{id:[0-9]+}', static function (Request $request, Response $response, array $args) use ($events): Response {
+            $events->reviewDispute((int) $args['id'], self::body($request), $request->getAttribute('user'));
+            return self::json(null, 204);
+        });
 
         $app->get('/{path:.*}', static function (Request $request): Response {
             $path = $request->getUri()->getPath();
@@ -156,6 +178,12 @@ final class Application
             throw new ApiException(400, 'Ожидается JSON-объект.');
         }
         return $body;
+    }
+
+    private static function pageParameter(Request $request, string $key): int
+    {
+        $value = $request->getQueryParams()[$key] ?? 1;
+        return is_scalar($value) ? max(1, min(1000000, (int) $value)) : 1;
     }
 
     private static function paginate(Database $db, Request $request, string $table, string $where, string $order, int $size, ?callable $map = null): array

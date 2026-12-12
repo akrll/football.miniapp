@@ -153,7 +153,7 @@ final class ApiTest extends TestCase
     public function test_non_admin_roles_cannot_manage_users(): void
     {
         $target = $this->account();
-        foreach (['player', 'organizer'] as $role) {
+        foreach (['player'] as $role) {
             $this->actAs($this->account($role));
             self::assertSame(403, $this->request('GET', '/api/users')[0]);
             self::assertSame(403, $this->request('POST', '/api/users', [])[0]);
@@ -177,6 +177,27 @@ final class ApiTest extends TestCase
         $this->actAs($admin);
         self::assertSame(200, $this->request('PATCH', '/api/users/'.$admin['id'], ['password' => 'new-admin-password-123'])[0]);
         self::assertSame(200, $this->request('GET', '/api/me')[0]);
+    }
+
+    public function test_organizer_manages_players_without_elevating_privileges(): void
+    {
+        $organizer = $this->account('organizer');
+        $admin = $this->account('admin');
+        $this->actAs($organizer);
+        self::assertSame(200, $this->request('GET', '/api/users')[0]);
+        $data = ['name' => 'Игрок', 'email' => 'managed@example.com', 'password' => 'example-password-123', 'role' => 'player'];
+        [$status, $player] = $this->request('POST', '/api/users', $data);
+        self::assertSame(201, $status);
+        self::assertSame(200, $this->request('PATCH', '/api/users/'.$player['id'], ['name' => 'Новое имя'])[0]);
+        foreach (['admin', 'organizer'] as $role) {
+            self::assertSame(403, $this->request('POST', '/api/users', [...$data, 'role' => $role])[0]);
+            self::assertSame(403, $this->request('PATCH', '/api/users/'.$player['id'], ['role' => $role])[0]);
+        }
+        foreach ([$admin['id'], $organizer['id']] as $id) {
+            self::assertSame(403, $this->request('PATCH', '/api/users/'.$id, ['password' => 'reset-password-123'])[0]);
+            self::assertSame(403, $this->request('DELETE', '/api/users/'.$id)[0]);
+        }
+        self::assertSame(204, $this->request('DELETE', '/api/users/'.$player['id'])[0]);
     }
 
     public function test_deleted_account_loses_access_but_team_history_survives(): void

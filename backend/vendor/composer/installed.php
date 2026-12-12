@@ -3,7 +3,7 @@
         'name' => 'football/api',
         'pretty_version' => 'dev-main',
         'version' => 'dev-main',
-        'reference' => 'cfeb8cc4ebb064e0a65da5220a0009a907863555',
+        'reference' => '666e9458e870c772274c1b919bd8cd801ed437b2',
         'type' => 'project',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -85,7 +85,7 @@
         'football/api' => array(
             'pretty_version' => 'dev-main',
             'version' => 'dev-main',
-            'reference' => 'cfeb8cc4ebb064e0a65da5220a0009a907863555',
+            'reference' => '666e9458e870c772274c1b919bd8cd801ed437b2',
             'type' => 'project',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),
