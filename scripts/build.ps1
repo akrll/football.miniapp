@@ -25,12 +25,19 @@ Push-Location (Join-Path $projectRoot 'backend')
 try {
     $composerCommand = Get-Command composer
     $composerPhar = Join-Path (Split-Path $composerCommand.Source -Parent) 'composer.phar'
+    # Recreate vendor so removed packages and local dev files cannot survive a build.
+    $vendorDirectory = [IO.Path]::GetFullPath((Join-Path $projectRoot 'backend/vendor'))
+    $expectedParent = [IO.Path]::GetFullPath((Join-Path $projectRoot 'backend'))
+    if ((Split-Path $vendorDirectory -Parent) -ne $expectedParent) { throw 'Unexpected vendor path.' }
+    if (Test-Path -LiteralPath $vendorDirectory) {
+        if ((Get-Item -LiteralPath $vendorDirectory).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Vendor must not be a symlink.' }
+        Remove-Item -LiteralPath $vendorDirectory -Recurse -Force
+    }
     if (Test-Path -LiteralPath $composerPhar) {
         Invoke-Checked { php -d "sys_temp_dir=$buildTemp" $composerPhar install --no-dev --prefer-dist --optimize-autoloader --no-interaction }
     } else {
         Invoke-Checked { composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction }
     }
-    Get-ChildItem -LiteralPath (Join-Path $projectRoot 'backend/bootstrap/cache') -Filter '*.php' | Remove-Item -Force
 } finally { Pop-Location }
 
 # Replace only generated assets. Never remove application data.
@@ -39,9 +46,6 @@ if ((Split-Path $assetDirectory -Parent) -ne $projectRoot) { throw 'Unexpected a
 if (Test-Path -LiteralPath $assetDirectory) { Remove-Item -LiteralPath $assetDirectory -Recurse -Force }
 Copy-Item -LiteralPath (Join-Path $projectRoot 'frontend/dist/assets') -Destination $projectRoot -Recurse
 Copy-Item -LiteralPath (Join-Path $projectRoot 'frontend/dist/index.html') -Destination $projectRoot -Force
-foreach ($file in @('favicon.ico', 'robots.txt')) {
-    Copy-Item -LiteralPath (Join-Path $projectRoot "backend/public/$file") -Destination $projectRoot -Force
-}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'private.htaccess') -Destination (Join-Path $projectRoot 'backend/.htaccess') -Force
 # Package ignore rules must not hide files from the production vendor tree.
 Get-ChildItem -LiteralPath (Join-Path $projectRoot 'backend/vendor') -Filter '.gitignore' -Recurse -Force -File | Remove-Item -Force
