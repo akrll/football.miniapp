@@ -6,7 +6,7 @@ const props = defineProps({ currentUser: { type: Object, required: true } })
 const isAdmin = computed(() => props.currentUser.roles.some(role => role.name === 'admin'))
 const canEdit = account => isAdmin.value || account.roles.some(role => role.name === 'player')
 const roles = [
-  { value: 'player', name: 'Игрок', description: 'Просмотр команд и матчей.' },
+  { value: 'player', name: 'Игрок', description: 'Просмотр команд и матчей, добавление пометок к текущим матчам.' },
   { value: 'organizer', name: 'Организатор', description: 'Создание команд и матчей, управление всеми играми.' },
   { value: 'admin', name: 'Администратор', description: 'Управление пользователями, ролями и всеми матчами.' },
 ]

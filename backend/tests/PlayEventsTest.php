@@ -272,7 +272,7 @@ final class PlayEventsTest extends TestCase
         $this->req('POST', '/api/events/'.$event['id'].'/start', ['first_pairs' => []], 409);
     }
 
-    public function test_any_organizer_manages_events_and_players_have_read_only_access(): void
+    public function test_any_organizer_manages_events_and_players_cannot_manage_results(): void
     {
         $event = $this->create();
         $other = $this->account('organizer');
@@ -339,7 +339,7 @@ final class PlayEventsTest extends TestCase
         $event = $this->req('POST', $url, ['type' => 'goal', 'occurred_time' => '18:13', 'goal_side' => 'far']);
         self::assertCount(5, $event['matches'][0]['notes']);
         $this->actAs($this->account('player'));
-        $this->req('POST', $url, ['type' => 'goal'], 403);
+        $this->req('POST', $url, ['type' => 'goal'], 422);
         $this->actAs($this->organizer);
         $event = $this->req('POST', $url, ['type' => 'foul', 'occurred_time' => '00:01', 'goal_side' => 'far']);
         self::assertSame('far', $event['matches'][0]['notes'][5]['goal_side']);
@@ -347,6 +347,42 @@ final class PlayEventsTest extends TestCase
         $event = $this->score($event);
         self::assertCount(6, $event['history']['data'][0]['notes']);
         $this->req('POST', $url, ['type' => 'goal'], 409);
+    }
+
+    public function test_player_can_add_notes_only_to_playing_matches_without_other_management_rights(): void
+    {
+        $event = $this->start($this->create());
+        $match = $this->active($event)[0];
+        $queued = array_values(array_filter($event['matches'], static fn (array $row): bool => $row['status'] === 'queued'))[0];
+        $url = '/api/events/'.$event['id'];
+        $notesUrl = $url.'/matches/'.$match['id'].'/notes';
+        $data = ['type' => 'save', 'occurred_time' => '19:20', 'goal_side' => 'near'];
+        $player = $this->account('player');
+        $this->actAs($player);
+        $event = $this->req('POST', $notesUrl, $data);
+        $note = $this->active($event)[0]['notes'][0];
+        self::assertSame($player['id'], $note['author_id']);
+        self::assertSame('save', $note['type']);
+        self::assertSame([0, 0, 0], array_column($event['standings'], 'points'));
+        $this->req('POST', $url.'/matches/'.$queued['id'].'/notes', $data, 409);
+        $this->req('POST', $url.'/matches/999999/notes', $data, 404);
+        $this->req('PATCH', $notesUrl.'/'.$note['id'], $data, 403);
+        $this->req('DELETE', $notesUrl.'/'.$note['id'], null, 403);
+        $this->req('POST', $url.'/matches/'.$match['id'].'/result', ['result' => 'home'], 403);
+        $this->req('POST', $url.'/finish', [], 403);
+        $this->req('POST', $url.'/start', ['first_pairs' => []], 403);
+        $this->actAs($this->organizer);
+        $event = $this->score($event);
+        $nextMatch = $this->active($event)[0];
+        $this->actAs($player);
+        $this->req('POST', $notesUrl, $data, 409);
+        $this->actAs($this->organizer);
+        $this->req('POST', $url.'/finish', []);
+        $this->actAs($player);
+        $this->req('POST', $url.'/matches/'.$nextMatch['id'].'/notes', $data, 409);
+        $this->session->clear();
+        $this->session->set('csrf', 'event-test-token');
+        $this->req('POST', $notesUrl, $data, 401);
     }
 
     public function test_result_author_snapshot_and_admin_correction_recalculate_points_without_changing_schedule(): void

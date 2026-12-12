@@ -193,7 +193,10 @@ final class PlayEvents
 
     public function addNote(int $id, int $matchId, array $data, array $actor): array
     {
-        $this->mutate($id, $actor, function (array $event) use ($id, $matchId, $data, $actor): void {
+        if (!in_array($actor['role'], ['admin', 'organizer', 'player'], true)) {
+            throw new ApiException(403, 'Добавление пометок недоступно.');
+        }
+        $this->withEventLock($id, function (array $event) use ($id, $matchId, $data, $actor): void {
             $match = $this->db->one('SELECT * FROM play_matches WHERE id = ? AND event_id = ?', [$matchId, $id]);
             if (!$match) { throw new ApiException(404, 'Матч не найден.'); }
             if (($actor['role'] !== 'admin' && ($event['status'] !== 'active' || $match['status'] !== 'playing')) || $match['started_at'] === null) {
@@ -410,6 +413,11 @@ final class PlayEvents
     private function mutate(int $id, array $actor, callable $callback): void
     {
         Football::organizer($actor);
+        $this->withEventLock($id, $callback);
+    }
+
+    private function withEventLock(int $id, callable $callback): void
+    {
         $this->db->transaction(function () use ($id, $callback): void {
             // Write before reading serializes changes on this event in both MySQL and SQLite.
             if ($this->db->run('UPDATE play_events SET version = version + 1 WHERE id = ? AND deleted_at IS NULL', [$id])->rowCount() === 0) {
